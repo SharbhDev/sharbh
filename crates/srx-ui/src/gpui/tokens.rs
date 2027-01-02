@@ -194,6 +194,18 @@ pub fn surface_overlay_hairline_ref(theme_ref: ThemeRef, chrome: &ChromeTokens) 
     }
 }
 
+/// Returns a soft catch-light rim for raised surfaces (`border_default` on HC, faint alpha on tonal themes).
+#[must_use]
+pub fn surface_raised_rim_ref(focused: bool, theme_ref: ThemeRef, chrome: &ChromeTokens) -> Rgba {
+    if theme_ref.is_high_contrast() {
+        rgba8(chrome.border_default)
+    } else if focused {
+        with_alpha(chrome.fg_primary, 24)
+    } else {
+        with_alpha(chrome.fg_primary, 10)
+    }
+}
+
 /// Returns `false` for true-black OLED themes (`shunya-dark`), which forbid elevation shadows.
 #[must_use]
 pub const fn allows_elevation_shadow(theme_id: ThemeId) -> bool {

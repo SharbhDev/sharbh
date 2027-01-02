@@ -3,11 +3,11 @@
 use crate::antigravity::format_short_change_id;
 use crate::gpui::assets::{file_icon, icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
-    cedar_capsule_palette, morph_card_radius_px, morph_chip_radius_px,
+    allows_elevation_shadow_ref, cedar_capsule_palette, morph_card_radius_px, morph_chip_radius_px,
     morph_chrome_bg_palette_opacity, morph_control_radius_px, rgba8, surface_divider_ref,
-    zone1_accent_border_ref,
+    surface_raised_rim_ref, zone1_accent_border_ref,
 };
-use crate::gpui::widgets::SrxTextInput;
+use crate::gpui::widgets::{SrxTextInput, hover_tooltip};
 use crate::gpui_app::{ReviewSubTab, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use gpui::{
@@ -36,53 +36,100 @@ pub fn render_inspector(
     let chrome = spec.chrome();
     let intent = view.shell.active_effect_intent();
     let dm = view.effective_density_metrics();
-    let row_px = dm.row_px as f32;
-    let row_py = dm.row_py as f32;
     let item_gap = dm.item_gap_px as f32;
     let card_pad = dm.card_pad_px as f32;
 
-    let tabs: [(srx_kit::ToolId, Option<ReviewSubTab>, &str, &str); 11] = [
+    let border = surface_divider_ref(theme_id, chrome);
+    let top_bar_overlaid = view.resolved_chrome_policy().mask.hide_top_bar
+        && view.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
+        && !view.distraction_free;
+    let card_r = morph_card_radius_px(intent);
+
+    let tabs: [(srx_kit::ToolId, Option<ReviewSubTab>, &str, &str, &str); 12] = [
         (
             srx_kit::ToolId::Review,
-            Some(ReviewSubTab::Approvals),
-            "shield",
-            "Approvals",
+            Some(ReviewSubTab::Files),
+            "folder-open",
+            "Files",
+            "Browse workspace files and directories.",
         ),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Diff),
             "diff",
             "Diff",
+            "Inspect staged and working tree diffs.",
         ),
-        (srx_kit::ToolId::Browser, None, "globe", "Browser"),
+        (
+            srx_kit::ToolId::Review,
+            Some(ReviewSubTab::Approvals),
+            "shield",
+            "Approvals",
+            "Review pending approvals and decision gates.",
+        ),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Plan),
             "layers",
             "Plan",
+            "View active plan graph and steps.",
         ),
-        (srx_kit::ToolId::BackgroundTasks, None, "play", "Agents"),
+        (
+            srx_kit::ToolId::BackgroundTasks,
+            None,
+            "play",
+            "Agents",
+            "Monitor background agents and tasks.",
+        ),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Debug),
             "alert",
             "Debug",
+            "Inspect debugger sessions and diagnostics.",
         ),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Tests),
             "check",
             "Tests",
+            "Inspect test runs and verification status.",
         ),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Notebooks),
             "code",
             "Notebooks",
+            "Browse interactive notebook outputs.",
         ),
-        (srx_kit::ToolId::Plugins, None, "layers", "Plugins"),
-        (srx_kit::ToolId::BlockStack, None, "layers", "BlockStack"),
-        (srx_kit::ToolId::Media, None, "image", "Media"),
+        (
+            srx_kit::ToolId::Plugins,
+            None,
+            "package",
+            "Plugins",
+            "Manage installed plugins and tools.",
+        ),
+        (
+            srx_kit::ToolId::BlockStack,
+            None,
+            "history",
+            "BlockStack",
+            "Inspect stacked blocks and snapshots.",
+        ),
+        (
+            srx_kit::ToolId::Browser,
+            None,
+            "globe",
+            "Browser",
+            "Open the isolated out-of-process browser.",
+        ),
+        (
+            srx_kit::ToolId::Media,
+            None,
+            "image",
+            "Media",
+            "Preview attached images and media.",
+        ),
     ];
 
     let mut seg = div()
@@ -94,44 +141,39 @@ pub fn render_inspector(
         .flex_shrink_0()
         .min_w_0()
         .overflow_x_scroll()
-        .gap(px(item_gap))
-        .px(px(item_gap))
+        .gap(px(2.0))
+        .px(px(6.0))
         .py(px(4.0))
         .when(theme_id.is_high_contrast(), |el| {
             el.border_b_1()
                 .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
         });
-    for (tool, sub, glyph, label) in tabs {
+    for (tool, sub, glyph, label, desc) in tabs {
         let active =
             view.active_drawer_tool == tool && sub.is_none_or(|s| view.review_sub_tab == s);
         seg = seg.child(
             div()
                 .id(SharedString::from(format!("insp-tab-{label}")))
+                .debug_selector(move || format!("insp-tab-{label}"))
                 .flex()
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
-                .gap_1()
-                .px(px(row_px))
-                .py(px(row_py))
+                .justify_center()
+                .w(px(28.0))
+                .h(px(26.0))
                 .rounded(px(morph_chip_radius_px(intent)))
                 .when(active, |el| el.bg(rgba8(chrome.bg_selection)))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
-                .text_color(rgba8(if active {
-                    chrome.accent_primary
-                } else {
-                    chrome.fg_muted
-                }))
                 .cursor_pointer()
+                .tooltip(hover_tooltip(label, desc, chrome, border))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_drawer_view(tool, sub);
                     cx.notify();
                 }))
                 .child(icon_id_styled(
                     resolve_icon_id(glyph),
-                    12.0,
+                    13.0,
                     if active {
                         IconStyle::Filled
                     } else {
@@ -142,8 +184,7 @@ pub fn render_inspector(
                     } else {
                         chrome.fg_muted
                     },
-                ))
-                .child(label),
+                )),
         );
     }
 
@@ -168,6 +209,7 @@ pub fn render_inspector(
             .child(view.render_preview_panel(cx))
             .into_any_element(),
         _ => match view.review_sub_tab {
+            ReviewSubTab::Files => crate::gpui::rail::render_explorer_body(view, cx),
             ReviewSubTab::Approvals => render_approvals_body(view, cx).into_any_element(),
             ReviewSubTab::Diff => render_diff_body(view, cx).into_any_element(),
             ReviewSubTab::Plan => render_plan_body(view, cx).into_any_element(),
@@ -216,11 +258,19 @@ pub fn render_inspector(
         .flex_shrink_0()
         .min_h_0()
         .overflow_hidden()
+        .when(top_bar_overlaid, |el| el.pt(px(40.0)))
+        .rounded(px(card_r.max(10.0)))
         .bg(morph_chrome_bg_palette_opacity(
             spec,
             intent,
             view.shell.chrome_opacity_effective_pct,
         ))
+        .border_1()
+        .border_color(surface_raised_rim_ref(false, theme_id, chrome))
+        .when(
+            !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+            |el| el.shadow_md(),
+        )
         .child(seg)
         .child(body_wrap)
 }

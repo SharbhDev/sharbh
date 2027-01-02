@@ -390,6 +390,7 @@ pub fn rgba8_to_gpui(c: Rgba8) -> Rgba {
 pub enum ReviewSubTab {
     #[default]
     Diff,
+    Files,
     Approvals,
     Plan,
     Debug,
@@ -862,6 +863,7 @@ impl SharbhDesktopView {
             _ => match self.review_sub_tab {
                 ReviewSubTab::Approvals => "approvals",
                 ReviewSubTab::Diff => "diff",
+                ReviewSubTab::Files => "files",
                 ReviewSubTab::Plan => "plan",
                 ReviewSubTab::Debug => "debug",
                 ReviewSubTab::Tests => "tests",

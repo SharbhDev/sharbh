@@ -1142,10 +1142,17 @@ pub(crate) fn extract_browser_url_host(url: &str) -> Option<String> {
 #[cfg(any(feature = "gpui-native", feature = "gpui-headless"))]
 mod gpui_views {
     use crate::daemon::{DesktopLiveAction, DesktopLiveResult};
-    use crate::gpui::tokens::{morph_control_radius_px, morph_inner_radius_px};
+    use crate::gpui::assets::icon;
+    use crate::gpui::tokens::{
+        morph_control_radius_px, morph_inner_radius_px, surface_raised_rim_ref,
+    };
+    use crate::gpui::widgets::{SrxTextInput, hover_tooltip};
     use crate::gpui_app::{InputTarget, SharbhDesktopView, rgba8_to_gpui};
+    use crate::security::DropPasteGuard;
     use gpui::{Context, IntoElement, SharedString, div, img, prelude::*, px};
     use srx_editor::InlineCommandStatus;
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     impl SharbhDesktopView {
@@ -1409,188 +1416,277 @@ mod gpui_views {
                         .flex()
                         .flex_row()
                         .flex_wrap()
-                        .gap_2()
+                        .gap_1p5()
                         .items_center()
-                        .child(
+                        .child({
+                            let border = crate::gpui::tokens::surface_divider_ref(
+                                self.shell.theme_ref(),
+                                chrome,
+                            );
+                            let url_display = if url_active {
+                                self.ime_state.display_with_preedit(&self.browser_tool.url)
+                            } else {
+                                self.browser_tool.url.clone()
+                            };
+                            let guard = DropPasteGuard::new();
+                            let bounds_slot = if url_active {
+                                self.ime_state.bounds_cell()
+                            } else {
+                                Rc::new(Cell::new(None))
+                            };
                             div()
-                                .id("input-browser-url")
-                                .debug_selector(|| "input-browser-url".to_owned())
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
                                 .flex_1()
-                                .min_w(px(120.0))
-                                .p_2()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_recessed))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(if url_active {
-                                    chrome.accent_primary
-                                } else {
-                                    crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)
-                                }))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(
-                                    if self.browser_tool.url.is_empty() && !url_active {
-                                        chrome.fg_muted
-                                    } else {
-                                        chrome.fg_primary
-                                    },
-                                ))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.focus_input(InputTarget::BrowserUrl);
-                                    cx.notify();
-                                }))
-                                .child(if url_active {
-                                    format!("{}|", self.browser_tool.url)
-                                } else if self.browser_tool.url.is_empty() {
-                                    "https://example.com or http://127.0.0.1:3773".to_owned()
-                                } else {
-                                    self.browser_tool.url.clone()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-open")
-                                .debug_selector(|| "btn-browser-open".to_owned())
-                                .flex_shrink_0()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browser_open_active();
-                                    cx.notify();
-                                }))
-                                .child("Open Profile"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-nav")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.accent_primary))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.accent_on_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browser_navigate_active();
-                                    cx.notify();
-                                }))
-                                .child("Navigate"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-snap")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browser_snapshot_active();
-                                    cx.notify();
-                                }))
-                                .child("Snapshot @eN"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-logs")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browser_fetch_logs();
-                                    cx.notify();
-                                }))
-                                .child("Logs"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-back")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.browser_history_async("back");
-                                    cx.notify();
-                                }))
-                                .child("Back"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-fwd")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.browser_history_async("forward");
-                                    cx.notify();
-                                }))
-                                .child("Fwd"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-reload")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.browser_history_async("reload");
-                                    cx.notify();
-                                }))
-                                .child("Reload"),
-                        )
-                        .child(
-                            div()
-                                .id("btn-browser-close")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(ctrl_r))
-                                .bg(rgba8_to_gpui(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.browser_close_async();
-                                    cx.notify();
-                                }))
-                                .child("Close"),
-                        )
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("input-browser-url")
+                                        .debug_selector(|| "input-browser-url".to_owned())
+                                        .flex_1()
+                                        .min_w(px(120.0))
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_recessed))
+                                        .border_1()
+                                        .border_color(surface_raised_rim_ref(
+                                            url_active,
+                                            self.shell.theme_ref(),
+                                            chrome,
+                                        ))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.focus_input(InputTarget::BrowserUrl);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            SrxTextInput {
+                                                id: "browser-url-input",
+                                                guard: &guard,
+                                                text: &url_display,
+                                                placeholder: "https://example.com or http://127.0.0.1:3773",
+                                                focused: url_active,
+                                                fg: rgba8_to_gpui(chrome.fg_primary),
+                                                muted: rgba8_to_gpui(chrome.fg_muted),
+                                                caret_bg: rgba8_to_gpui(chrome.accent_primary),
+                                                bounds_slot,
+                                            }
+                                            .render(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-open")
+                                        .debug_selector(|| "btn-browser-open".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Open Profile",
+                                            "Launch or attach the isolated browser profile.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.browser_open_active();
+                                            cx.notify();
+                                        }))
+                                        .child(icon("globe", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-nav")
+                                        .debug_selector(|| "btn-browser-nav".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.accent_primary))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Navigate",
+                                            "Load the URL in the active browser tab.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.browser_navigate_active();
+                                            cx.notify();
+                                        }))
+                                        .child(icon("arrow-right", 13.0, chrome.accent_on_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-snap")
+                                        .debug_selector(|| "btn-browser-snap".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Snapshot @eN",
+                                            "Capture accessibility refs for the active page.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.browser_snapshot_active();
+                                            cx.notify();
+                                        }))
+                                        .child(icon("image", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-logs")
+                                        .debug_selector(|| "btn-browser-logs".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Logs",
+                                            "Fetch console and network logs from the page.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.browser_fetch_logs();
+                                            cx.notify();
+                                        }))
+                                        .child(icon("terminal", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-back")
+                                        .debug_selector(|| "btn-browser-back".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Back",
+                                            "Navigate to the previous page.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.browser_history_async("back");
+                                            cx.notify();
+                                        }))
+                                        .child(icon("chevron-left", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-fwd")
+                                        .debug_selector(|| "btn-browser-fwd".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Forward",
+                                            "Navigate to the next page.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.browser_history_async("forward");
+                                            cx.notify();
+                                        }))
+                                        .child(icon("chevron-right", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-reload")
+                                        .debug_selector(|| "btn-browser-reload".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Reload",
+                                            "Reload the current page.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.browser_history_async("reload");
+                                            cx.notify();
+                                        }))
+                                        .child(icon("refresh", 13.0, chrome.fg_primary)),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-browser-close")
+                                        .debug_selector(|| "btn-browser-close".to_owned())
+                                        .flex_shrink_0()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(ctrl_r))
+                                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                        .hover(|s| s.bg(rgba8_to_gpui(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .tooltip(hover_tooltip(
+                                            "Close Browser",
+                                            "Close the isolated browser session.",
+                                            chrome,
+                                            border,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.browser_close_async();
+                                            cx.notify();
+                                        }))
+                                        .child(icon("x", 13.0, chrome.fg_secondary)),
+                                )
+                        })
                         .child(
                             div()
                                 .id("btn-browser-vp-desktop")

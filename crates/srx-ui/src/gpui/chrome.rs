@@ -1,6 +1,6 @@
 //! Unified macOS titlebar and calm 24 px status bar (`design/workbench.md`).
 
-use crate::gpui::assets::{icon, icon_id_styled, resolve_icon_id};
+use crate::gpui::assets::{icon, icon_id_styled, resolve_icon_id, sharbh_brand_icon_image};
 use crate::gpui::tokens::{
     MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, allows_elevation_shadow_ref,
     cedar_capsule_palette, morph_chip_radius_px, morph_chrome_bg_palette_opacity,
@@ -12,7 +12,8 @@ use crate::gpui::widgets::{OverflowBarEntry, hover_tooltip, render_overflow_bar}
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
 use gpui::{
     AnyElement, Context, Decorations, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
+    prelude::FluentBuilder, px,
 };
 use srx_editor::ModalEngine;
 use srx_icons::IconStyle;
@@ -308,6 +309,10 @@ pub fn render_titlebar(
             el.border_b_1()
                 .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
         })
+        .when(
+            !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+            |el| el.shadow_sm(),
+        )
         .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
         .child(
             div()
@@ -316,7 +321,15 @@ pub fn render_titlebar(
                 .items_center()
                 .flex_shrink_0()
                 .gap_2()
-                .child(icon("sharbh-mono", 16.0, chrome.accent_primary))
+                .child(if let Some(brand_img) = sharbh_brand_icon_image() {
+                    img(brand_img)
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded(px(4.0))
+                        .into_any_element()
+                } else {
+                    icon("sharbh-mark", 16.0, chrome.accent_primary).into_any_element()
+                })
                 .child(
                     div()
                         .text_sm()

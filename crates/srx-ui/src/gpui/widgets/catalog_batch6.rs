@@ -8,6 +8,7 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::input::placeholder_color;
 use super::{sanitize_ui_text, sanitized_selector};
 
 const MAX_TAB_PANEL_PAGES: usize = 32;
@@ -154,7 +155,9 @@ pub fn render_search_filter_bar_div(
     } else {
         sanitize_ui_text(model.query())
     };
-    let body_color = if model.query().is_empty() || model.is_disabled() {
+    let body_color = if model.query().is_empty() {
+        placeholder_color(style.muted)
+    } else if model.is_disabled() {
         style.muted
     } else {
         fg

@@ -19,6 +19,15 @@ pub fn sanitize_text_for_input(guard: &DropPasteGuard, raw: &str) -> String {
     }
 }
 
+/// Dims `muted` further so placeholder/hint text reads distinctly subordinate to user text.
+#[must_use]
+pub(crate) fn placeholder_color(muted: Rgba) -> Rgba {
+    Rgba {
+        a: (muted.a * 0.48).max(0.28),
+        ..muted
+    }
+}
+
 /// Presenter parameters for a single-line or multiline sanitized text input.
 pub struct SrxTextInput<'a> {
     pub id: &'static str,
@@ -54,9 +63,22 @@ impl SrxTextInput<'_> {
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_color(if is_empty { self.muted } else { self.fg })
+            .text_color(if is_empty {
+                placeholder_color(self.muted)
+            } else {
+                self.fg
+            })
+            .when(is_empty && self.focused, |el| {
+                el.child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(14.0))
+                        .flex_shrink_0()
+                        .bg(self.caret_bg),
+                )
+            })
             .child(display)
-            .when(self.focused, |el| {
+            .when(!is_empty && self.focused, |el| {
                 el.child(
                     div()
                         .w(px(1.5))
@@ -129,7 +151,14 @@ impl SrxTextField<'_> {
             });
 
         if is_empty {
-            row = row.child(sanitize_ui_text(model.placeholder()));
+            if model.is_focused() && !model.is_disabled() {
+                row = row.child(div().w(px(1.5)).h(px(14.0)).flex_shrink_0().bg(self.accent));
+            }
+            row = row.child(
+                div()
+                    .text_color(placeholder_color(self.muted))
+                    .child(sanitize_ui_text(model.placeholder())),
+            );
         } else {
             if !display_text.is_empty() {
                 row = row.child(display_text);
@@ -142,9 +171,9 @@ impl SrxTextField<'_> {
                         .child(display_preedit),
                 );
             }
-        }
-        if model.is_focused() && !model.is_disabled() {
-            row = row.child(div().w(px(1.5)).h(px(14.0)).flex_shrink_0().bg(self.accent));
+            if model.is_focused() && !model.is_disabled() {
+                row = row.child(div().w(px(1.5)).h(px(14.0)).flex_shrink_0().bg(self.accent));
+            }
         }
 
         div()
@@ -205,5 +234,24 @@ mod tests {
             focus_modality: FocusModality::Keyboard,
         }
         .render();
+    }
+
+    #[test]
+    fn placeholder_color_dims_alpha_below_muted() {
+        let base = Rgba {
+            r: 0.6,
+            g: 0.62,
+            b: 0.68,
+            a: 1.0,
+        };
+        let hint = placeholder_color(base);
+        assert!(hint.a < base.a);
+        assert!((hint.a - 0.48).abs() < 0.001);
+        assert_eq!(hint.r, base.r);
+        assert_eq!(hint.g, base.g);
+        assert_eq!(hint.b, base.b);
+
+        let faint = Rgba { a: 0.1, ..base };
+        assert!((placeholder_color(faint).a - 0.28).abs() < 0.001);
     }
 }

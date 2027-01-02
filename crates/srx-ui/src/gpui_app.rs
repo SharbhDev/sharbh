@@ -1591,6 +1591,7 @@ impl Render for SharbhDesktopView {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .p(px(4.0))
             .when(!blur_active, |el| el.bg(rgba8_to_gpui(chrome.bg_recessed)));
         if dock_right {
             if show_inspector {

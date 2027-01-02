@@ -674,46 +674,6 @@ pub fn render_integrated_top_bar(
                 )
         })
         .when(!kiosk, |el| {
-            let browser_active =
-                view.inspector_open && view.active_drawer_tool == srx_kit::ToolId::Browser;
-            let browser_fg = if browser_active {
-                chrome.accent_primary
-            } else {
-                chrome.fg_muted
-            };
-            el.child(
-                div()
-                    .id("top-bar-toggle-browser")
-                    .debug_selector(|| "top-bar-toggle-browser".to_owned())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .min_w(px(28.0))
-                    .h(px(26.0))
-                    .rounded(px(6.0))
-                    .when(browser_active, |el| el.bg(rgba8(chrome.bg_selection)))
-                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .cursor_pointer()
-                    .tooltip(hover_tooltip(
-                        "Browser",
-                        "Open the built-in Tier A Chromium browser panel.",
-                        chrome,
-                        border,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_inspector(Some(srx_kit::ToolId::Browser));
-                        if this.inspector_open
-                            && this.active_drawer_tool == srx_kit::ToolId::Browser
-                        {
-                            let _ = this.focus_input(crate::gpui_app::InputTarget::BrowserUrl);
-                        }
-                        cx.notify();
-                    }))
-                    .child(icon("globe", 13.0, browser_fg)),
-            )
-        })
-        .when(!kiosk, |el| {
             let term_fg = if view.terminal_drawer_open {
                 chrome.accent_primary
             } else {
@@ -743,10 +703,57 @@ pub fn render_integrated_top_bar(
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_terminal_drawer();
+                        if this.terminal_drawer_open {
+                            this.start_live_stream_loop(cx);
+                        }
                         cx.notify();
                     }))
                     .child(icon("terminal", 13.0, term_fg)),
             )
+            .child({
+                let browser_active =
+                    view.inspector_open && view.active_drawer_tool == srx_kit::ToolId::Browser;
+                let browser_fg = if browser_active {
+                    chrome.accent_primary
+                } else {
+                    chrome.fg_muted
+                };
+                div()
+                    .id("top-bar-toggle-browser")
+                    .debug_selector(|| "top-bar-toggle-browser".to_owned())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(28.0))
+                    .h(px(26.0))
+                    .rounded(px(6.0))
+                    .when(browser_active, |el| el.bg(rgba8(chrome.bg_selection)))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Browser",
+                        "Open the built-in isolated browser panel.",
+                        chrome,
+                        border,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_inspector(Some(srx_kit::ToolId::Browser));
+                        if this.inspector_open
+                            && this.active_drawer_tool == srx_kit::ToolId::Browser
+                        {
+                            if this.browser_tool.url.trim().is_empty() {
+                                this.browser_tool.url = "https://sharbh.dev".to_owned();
+                            }
+                            let _ = this.focus_input(crate::gpui_app::InputTarget::BrowserUrl);
+                            if this.shell.live_state().connected {
+                                this.browser_open_active();
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon("globe", 13.0, browser_fg))
+            })
         })
         .child(divider())
         .when(!kiosk, |el| {
@@ -918,8 +925,13 @@ pub fn render_integrated_top_bar(
             view.shell.active_effect_intent(),
             view.shell.chrome_opacity_effective_pct,
         ))
-        .border_b_1()
-        .border_color(rgba8(border))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(border))
+        })
+        .when(
+            crate::gpui::tokens::allows_elevation_shadow_ref(theme_id),
+            |el| el.shadow_sm(),
+        )
         .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
         .child(tabs_row)
         // Dedicated draggable titlebar spacer corridor (`>= 80 px`).

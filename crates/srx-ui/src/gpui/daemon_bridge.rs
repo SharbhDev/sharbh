@@ -780,7 +780,17 @@ impl SharbhDesktopView {
                 let Ok((interval, tier, kiosk_tv, state_dir_opt, has_worker, targets)) = this
                     .read_with(cx, |view, _| {
                         let mut reqs = Vec::new();
-                        for sess in view.shell.live_state().sessions.iter().take(4) {
+                        if let Some(sel) = view.selected_session.as_deref() {
+                            let (after_seq, expected_generation) = view.session_read_v2_params(sel);
+                            reqs.push((sel.to_owned(), after_seq, expected_generation));
+                        }
+                        for sess in &view.shell.live_state().sessions {
+                            if reqs.len() >= 5 {
+                                break;
+                            }
+                            if reqs.iter().any(|(id, _, _)| id == &sess.session_id) {
+                                continue;
+                            }
                             let (after_seq, expected_generation) =
                                 view.session_read_v2_params(&sess.session_id);
                             reqs.push((sess.session_id.clone(), after_seq, expected_generation));

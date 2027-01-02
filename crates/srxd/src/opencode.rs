@@ -2140,11 +2140,16 @@ impl DaemonRuntime {
             }
         }
 
-        for cli in ["claude", "codex", "gemini", "opencode"] {
+        for cli in ["claude", "codex", "gemini", "opencode", "command-code"] {
             if std::time::Instant::now() >= deadline {
                 break;
             }
-            let resolved = srx_sys::resolve_helper_bin(cli);
+            let resolved = if cli == "command-code" {
+                srx_sys::resolve_helper_bin("command-code")
+                    .or_else(|| srx_sys::resolve_helper_bin("cmd"))
+            } else {
+                srx_sys::resolve_helper_bin(cli)
+            };
             backends.push(srx_proto::ChatBackendEntry {
                 profile_id: format!("acp-{cli}"),
                 label: format!("{cli} (External ACP CLI)"),
@@ -2156,6 +2161,9 @@ impl DaemonRuntime {
                 detail: resolved.map(|p| p.display().to_string()),
             });
         }
+
+        let mut seen = std::collections::HashSet::new();
+        backends.retain(|entry| seen.insert(entry.profile_id.clone()));
 
         Ok(srx_proto::ChatBackendListResp {
             egress_tier,
@@ -8361,6 +8369,42 @@ mod tests {
         assert_eq!(in_mem, Some(1));
         assert_eq!(load_persisted_redo_stack(&state, &sid_str).len(), 1);
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chat_backends_list_deduplicates_and_includes_opencode_and_command_code() {
+        let tmp = std::env::temp_dir().join(format!(
+            "srxd-backends-dedup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let state = tmp.join("state");
+        let ws = tmp.join("ws");
+        fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state, ws))
+            .unwrap_or_else(|e| panic!("open rt: {e}"));
+        let resp = rt
+            .handle_chat_backend_list()
+            .unwrap_or_else(|e| panic!("list backends: {e}"));
+        let mut seen = std::collections::HashSet::new();
+        for entry in &resp.backends {
+            assert!(
+                seen.insert(entry.profile_id.as_str()),
+                "duplicate profile_id: {}",
+                entry.profile_id
+            );
+        }
+        assert!(
+            resp.backends.iter().any(|b| b.profile_id == "acp-opencode"),
+            "missing acp-opencode"
+        );
+        assert!(
+            resp.backends
+                .iter()
+                .any(|b| b.profile_id == "acp-command-code"),
+            "missing acp-command-code"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

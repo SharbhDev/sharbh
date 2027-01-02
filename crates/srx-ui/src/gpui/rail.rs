@@ -2,11 +2,11 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette_opacity, rgba8,
-    surface_divider_ref, surface_pane_border_ref,
+    allows_elevation_shadow_ref, morph_card_radius_px, morph_chip_radius_px,
+    morph_chrome_bg_palette_opacity, rgba8, surface_divider_ref, surface_raised_rim_ref,
 };
 use crate::gpui::widgets::{
-    ControlStyle, SrxTextInput, render_alert_banner_div, render_empty_state_card_div,
+    ControlStyle, SrxTextInput, hover_tooltip, render_alert_banner_div, render_empty_state_card_div,
 };
 use crate::gpui_app::{ActivityBarView, ExplorerInlineOp, InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
@@ -127,7 +127,7 @@ fn render_rail_session_search(
                 .rounded(px(chip_r))
                 .bg(rgba8(chrome.bg_canvas))
                 .border_1()
-                .border_color(rgba8(surface_pane_border_ref(focused, theme_id, chrome)))
+                .border_color(surface_raised_rim_ref(focused, theme_id, chrome))
                 .text_xs()
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -204,7 +204,7 @@ pub(crate) fn render_roam_text_field(
         .rounded(px(chip_r))
         .bg(rgba8(chrome.bg_canvas))
         .border_1()
-        .border_color(rgba8(surface_pane_border_ref(focused, theme_id, chrome)))
+        .border_color(surface_raised_rim_ref(focused, theme_id, chrome))
         .text_xs()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -393,6 +393,7 @@ pub fn render_rail(
     let widget_style =
         ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
     let selected_wt = view.selected_worktree.clone();
+    let is_ide_full = view.shell.layout.mode == srx_kit::WorkspaceMode::IdeFull;
     let active_rel = view
         .workspace
         .active_doc
@@ -628,416 +629,6 @@ pub fn render_rail(
         }
     }
 
-    let mut filters = div().flex().flex_row().flex_wrap().gap_1().px_1();
-    for (label, query) in [
-        ("All", ""),
-        (".rs", ".rs"),
-        (".md", ".md"),
-        ("TOML", ".toml"),
-    ] {
-        let active = view.workspace.quick_open_query == query;
-        let q = query.to_owned();
-        filters = filters.child(
-            div()
-                .id(SharedString::from(format!("rail-filter-{label}")))
-                .px_2()
-                .py_1()
-                .rounded(px(morph_chip_radius_px(intent)))
-                .bg(rgba8(if active {
-                    chrome.bg_selection
-                } else {
-                    chrome.bg_recessed
-                }))
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .when(active, |el| el.font_weight(FontWeight::MEDIUM))
-                .text_color(rgba8(if active {
-                    chrome.accent_primary
-                } else {
-                    chrome.fg_muted
-                }))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_quick_open_query(q.clone());
-                    cx.notify();
-                }))
-                .child(label),
-        );
-    }
-
-    let flat_filter_active = !view.workspace.quick_open_query.is_empty();
-    let match_limit = if flat_filter_active {
-        MAX_FLAT_FILTER_ROWS
-    } else {
-        view.workspace.files.len().max(256)
-    };
-    let matched_paths: Vec<String> = view
-        .workspace
-        .quick_open_results(match_limit)
-        .into_iter()
-        .map(|(entry, _)| entry.rel_path.clone())
-        .collect();
-    let total_files = view.workspace.files.len();
-    let matched_count = matched_paths.len();
-    let rows = Rc::new(build_explorer_tree_rows_with_dirs(
-        &matched_paths,
-        &view.explorer_empty_dirs,
-        &view.collapsed_dirs,
-        flat_filter_active,
-    ));
-
-    let mut git_status_by_path: BTreeMap<String, char> = BTreeMap::new();
-    for item in &view.scm.unstaged {
-        let ch = if item.untracked {
-            'U'
-        } else {
-            item.worktree_status
-        };
-        git_status_by_path.insert(item.path.clone(), ch);
-    }
-    for item in &view.scm.staged {
-        git_status_by_path
-            .entry(item.path.clone())
-            .or_insert(item.index_status);
-    }
-    let git_status_rc = Rc::new(git_status_by_path);
-    let is_ide_full = view.shell.layout.mode == srx_kit::WorkspaceMode::IdeFull;
-
-    let mut file_list = div()
-        .flex()
-        .flex_col()
-        .when(is_ide_full, |el| el.flex_1().min_h_0());
-    if rows.is_empty() {
-        file_list = file_list.child(render_empty_state_card_div(
-            "rail-explorer-empty",
-            &build_rail_explorer_empty_card(),
-            &widget_style,
-        ));
-    } else {
-        let row_count = rows.len();
-        let rows_for_list = Rc::clone(&rows);
-        let active_rel_for_list = active_rel.clone();
-        let selected_rel_for_list = view.explorer_selected_path.clone();
-        let git_map_for_list = Rc::clone(&git_status_rc);
-        let list_h = (row_count.min(18) as f32 * 22.0).clamp(110.0, 396.0);
-        let explorer_ul = uniform_list(
-            "rail-explorer-list",
-            row_count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let p_spec = this.shell.active_palette();
-                let p_chrome = p_spec.chrome();
-                let p_syn = p_spec.syntax();
-                let guide_color = srx_icons::theme::Rgba8 {
-                    r: p_chrome.fg_muted.r,
-                    g: p_chrome.fg_muted.g,
-                    b: p_chrome.fg_muted.b,
-                    a: 44,
-                };
-                let mut items = Vec::with_capacity(range.len());
-                for idx in range {
-                    let Some(row) = rows_for_list.get(idx) else {
-                        continue;
-                    };
-                    let is_selected =
-                        selected_rel_for_list.as_deref() == Some(row.path.as_str());
-                    let pad_left = 8.0 + (row.depth.min(24) as f32) * 12.0;
-                    let guides = (0..row.depth.min(24)).map(|level| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(12.0 + level as f32 * 12.0))
-                            .w(px(1.0))
-                            .bg(rgba8(guide_color))
-                    });
-                    if row.is_dir {
-                        let dir_path = row.path.clone();
-                        let sel_dir = row.path.clone();
-                        let ren_dir = row.path.clone();
-                        let del_dir = row.path.clone();
-                        let ctx_dir = row.path.clone();
-                        let chevron = if row.is_collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        };
-                        items.push(
-                            div()
-                                .id(SharedString::from(format!("rail-dir-{}", row.path)))
-                                .relative()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .min_w_0()
-                                .h(px(22.0))
-                                .gap_1()
-                                .pl(px(pad_left))
-                                .pr_2()
-                                .rounded_none()
-                                .when(is_selected, |el| el.bg(rgba8(p_chrome.bg_selection)))
-                                .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_context_menu(
-                                            crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
-                                                rel_path: ctx_dir.clone(),
-                                                is_dir: true,
-                                            },
-                                            f32::from(ev.position.x),
-                                            f32::from(ev.position.y),
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.explorer_selected_path = Some(sel_dir.clone());
-                                    this.toggle_dir_collapsed(&dir_path);
-                                    cx.notify();
-                                }))
-                                .children(guides)
-                                .child(
-                                    div()
-                                        .w(px(14.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .flex_shrink_0()
-                                        .child(icon(chevron, 11.0, p_chrome.fg_muted)),
-                                )
-                                .child(file_icon(
-                                    &row.path,
-                                    true,
-                                    !row.is_collapsed,
-                                    14.0,
-                                    p_syn,
-                                    p_chrome,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_size(px(13.0))
-                                        .text_color(rgba8(if is_selected {
-                                            p_chrome.fg_primary
-                                        } else {
-                                            p_chrome.fg_secondary
-                                        }))
-                                        .child(sanitize_rail_inline(
-                                            &row.name,
-                                            MAX_RAIL_LABEL_CHARS,
-                                            "dir",
-                                        )),
-                                )
-                                .when(!kiosk && is_selected, |el| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "rail-rename-{idx}"
-                                            )))
-                                            .px_1()
-                                            .rounded(px(2.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgba8(p_chrome.fg_muted))
-                                            .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res =
-                                                    this.begin_explorer_rename(&ren_dir, true);
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("Ren"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rail-del-{idx}")))
-                                            .px_1()
-                                            .rounded(px(2.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgba8(p_chrome.status_fail))
-                                            .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res =
-                                                    this.request_explorer_delete(&del_dir, true);
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("×"),
-                                    )
-                                }),
-                        );
-                    } else {
-                        let rel = row.path.clone();
-                        let sel_file = row.path.clone();
-                        let ren_file = row.path.clone();
-                        let del_file = row.path.clone();
-                        let ctx_file = row.path.clone();
-                        let is_active =
-                            active_rel_for_list.as_deref() == Some(row.path.as_str());
-                        let git_badge = git_map_for_list.get(&row.path).copied();
-                        let git_color = git_badge.map(|ch| match ch {
-                            'M' => p_chrome.status_warn,
-                            'A' | 'U' => p_chrome.status_pass,
-                            'D' => p_chrome.status_fail,
-                            _ => p_chrome.accent_primary,
-                        });
-                        let label_color = git_color.unwrap_or(if is_active || is_selected {
-                            p_chrome.fg_primary
-                        } else {
-                            p_chrome.fg_secondary
-                        });
-                        items.push(
-                            div()
-                                .id(SharedString::from(format!("rail-file-{}", row.path)))
-                                .relative()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .min_w_0()
-                                .h(px(22.0))
-                                .gap_1()
-                                .pl(px(pad_left))
-                                .pr_2()
-                                .rounded_none()
-                                .when(is_active || is_selected, |el| {
-                                    el.bg(rgba8(p_chrome.bg_selection))
-                                })
-                                .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_context_menu(
-                                            crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
-                                                rel_path: ctx_file.clone(),
-                                                is_dir: false,
-                                            },
-                                            f32::from(ev.position.x),
-                                            f32::from(ev.position.y),
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.explorer_selected_path = Some(sel_file.clone());
-                                    let res = this.open_workspace_file(&rel);
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .children(guides)
-                                .child(div().w(px(14.0)).flex_shrink_0())
-                                .child(file_icon(
-                                    &row.path, false, false, 14.0, p_syn, p_chrome,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_size(px(13.0))
-                                        .text_color(rgba8(label_color))
-                                        .child(sanitize_rail_inline(
-                                            &row.name,
-                                            MAX_RAIL_LABEL_CHARS,
-                                            "file",
-                                        )),
-                                )
-                                .when_some(git_badge.zip(git_color), |el, (ch, col)| {
-                                    el.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgba8(col))
-                                            .child(ch.to_string()),
-                                    )
-                                })
-                                .when(!kiosk && (is_selected || is_active), |el| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "rail-rename-{idx}"
-                                            )))
-                                            .px_1()
-                                            .rounded(px(2.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgba8(p_chrome.fg_muted))
-                                            .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res =
-                                                    this.begin_explorer_rename(&ren_file, false);
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("Ren"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rail-del-{idx}")))
-                                            .px_1()
-                                            .rounded(px(2.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgba8(p_chrome.status_fail))
-                                            .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res =
-                                                    this.request_explorer_delete(&del_file, false);
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("×"),
-                                    )
-                                }),
-                        );
-                    }
-                }
-                items
-            }),
-        );
-        if is_ide_full {
-            file_list = file_list.child(
-                explorer_ul
-                    .flex_1()
-                    .min_h_0()
-                    .size_full()
-                    .track_scroll(&view.explorer_scroll),
-            );
-        } else {
-            file_list = file_list.child(
-                explorer_ul
-                    .w_full()
-                    .h(px(list_h))
-                    .track_scroll(&view.explorer_scroll),
-            );
-        }
-        if !flat_filter_active
-            && let Some(notice) =
-                crate::gpui::widgets::tree_truncation_label(matched_count, total_files)
-        {
-            file_list = file_list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgba8(chrome.fg_muted))
-                    .child(notice),
-            );
-        }
-    }
-
-    let mut file_list_slot = Some(file_list);
     let mut sess_list = div().flex().flex_col().gap_1();
     let mut visible_sessions = view.oc.filtered_sessions();
     if let Some(wt_id) = selected_wt.as_deref() {
@@ -1842,311 +1433,6 @@ pub fn render_rail(
                 )
                 .child(wt_list),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pt_2()
-                .when(theme_id.is_high_contrast(), |el| {
-                    el.border_t_1().border_color(rgba8(border))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .min_w_0()
-                        .px_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba8(chrome.fg_muted))
-                                .child({
-                                    let root_cnt =
-                                        view.shell.subsystems().workspace_trust.roots.len();
-                                    if root_cnt > 1 {
-                                        format!("EXPLORER ({root_cnt})")
-                                    } else {
-                                        "EXPLORER".to_owned()
-                                    }
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .id("rail-trust-badge")
-                                        .px_1()
-                                        .rounded(px(chip_r))
-                                        .text_xs()
-                                        .whitespace_nowrap()
-                                        .text_color(rgba8(
-                                            if view.shell.subsystems().workspace_trust.trusted {
-                                                chrome.status_pass
-                                            } else {
-                                                chrome.status_warn
-                                            },
-                                        ))
-                                        .when(!kiosk, |el| {
-                                            el.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| {
-                                                    let res = this.execute_palette_action(
-                                                        "workspace: toggle trust",
-                                                    );
-                                                    this.apply_action_status(res);
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        })
-                                        .child(
-                                            if view.shell.subsystems().workspace_trust.trusted {
-                                                "Trusted"
-                                            } else {
-                                                "Restricted"
-                                            },
-                                        ),
-                                )
-                                .when(!kiosk, |el| {
-                                    el.child(
-                                        div()
-                                            .id("rail-explorer-new-file")
-                                            .debug_selector(|| "rail-explorer-new-file".to_owned())
-                                            .px_1()
-                                            .py_0p5()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_xs()
-                                            .whitespace_nowrap()
-                                            .text_color(rgba8(chrome.fg_secondary))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let parent = this
-                                                    .explorer_selected_path
-                                                    .as_deref()
-                                                    .and_then(|p| {
-                                                        p.rsplit_once('/').map(|(d, _)| d)
-                                                    })
-                                                    .map(str::to_owned);
-                                                let res =
-                                                    this.begin_explorer_new_file(parent.as_deref());
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("+File"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("rail-explorer-new-folder")
-                                            .debug_selector(|| {
-                                                "rail-explorer-new-folder".to_owned()
-                                            })
-                                            .px_1()
-                                            .py_0p5()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_xs()
-                                            .whitespace_nowrap()
-                                            .text_color(rgba8(chrome.fg_secondary))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let parent = this
-                                                    .explorer_selected_path
-                                                    .as_deref()
-                                                    .and_then(|p| {
-                                                        p.rsplit_once('/').map(|(d, _)| d)
-                                                    })
-                                                    .map(str::to_owned);
-                                                let res = this
-                                                    .begin_explorer_new_folder(parent.as_deref());
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("+Dir"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id("rail-rescan")
-                                        .p_1()
-                                        .rounded(px(chip_r))
-                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let res = this.rescan_workspace().map(|_| ());
-                                            this.apply_action_status(res);
-                                            cx.notify();
-                                        }))
-                                        .child(icon("refresh", 12.0, chrome.fg_muted)),
-                                ),
-                        ),
-                )
-                .when_some(view.explorer_inline_op.clone(), |el, op| {
-                    let focused = view.active_input == InputTarget::ExplorerInline;
-                    let bar = match op {
-                        ExplorerInlineOp::ConfirmDelete { target_rel, .. } => div()
-                            .id("rail-explorer-inline-bar")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8(chrome.status_fail))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_primary))
-                                    .child(format!(
-                                        "Delete {}?",
-                                        sanitize_rail_inline(
-                                            &target_rel,
-                                            MAX_RAIL_LABEL_CHARS,
-                                            "item"
-                                        )
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("rail-explorer-inline-ok")
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded(px(chip_r))
-                                    .bg(rgba8(chrome.status_fail))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.bg_canvas))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.commit_explorer_inline();
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Delete"),
-                            )
-                            .child(
-                                div()
-                                    .id("rail-explorer-inline-cancel")
-                                    .px_1()
-                                    .py_0p5()
-                                    .rounded(px(chip_r))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_muted))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_explorer_inline();
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
-                            ),
-                        ExplorerInlineOp::NewFile { .. }
-                        | ExplorerInlineOp::NewFolder { .. }
-                        | ExplorerInlineOp::Rename { .. } => {
-                            let placeholder = match &op {
-                                ExplorerInlineOp::NewFile { .. } => "new-file.rs",
-                                ExplorerInlineOp::NewFolder { .. } => "new-folder",
-                                _ => "new-name",
-                            };
-                            let display = if focused {
-                                view.ime_state
-                                    .display_with_preedit(&view.explorer_inline_buf)
-                            } else {
-                                view.explorer_inline_buf.clone()
-                            };
-                            let guard = DropPasteGuard::new();
-                            let bounds_slot = if focused {
-                                view.ime_state.bounds_cell()
-                            } else {
-                                Rc::new(Cell::new(None))
-                            };
-                            div()
-                                .id("rail-explorer-inline-bar")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_canvas))
-                                .border_1()
-                                .border_color(rgba8(surface_pane_border_ref(
-                                    focused, theme_id, chrome,
-                                )))
-                                .child(
-                                    div().flex_1().min_w_0().text_xs().child(
-                                        SrxTextInput {
-                                            id: "explorer-inline-input",
-                                            guard: &guard,
-                                            text: &display,
-                                            placeholder,
-                                            focused,
-                                            fg: rgba8(chrome.fg_primary),
-                                            muted: rgba8(chrome.fg_muted),
-                                            caret_bg: rgba8(chrome.accent_primary),
-                                            bounds_slot,
-                                        }
-                                        .render(),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .id("rail-explorer-inline-ok")
-                                        .px_1()
-                                        .py_0p5()
-                                        .rounded(px(chip_r))
-                                        .text_xs()
-                                        .text_color(rgba8(chrome.accent_primary))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let res = this.commit_explorer_inline();
-                                            this.apply_action_status(res);
-                                            cx.notify();
-                                        }))
-                                        .child("OK"),
-                                )
-                                .child(
-                                    div()
-                                        .id("rail-explorer-inline-cancel")
-                                        .px_1()
-                                        .py_0p5()
-                                        .rounded(px(chip_r))
-                                        .text_xs()
-                                        .text_color(rgba8(chrome.fg_muted))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_explorer_inline();
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
-                                )
-                        }
-                    };
-                    el.child(bar)
-                })
-                .child(filters)
-                .when(!is_ide_full, |el| {
-                    el.when_some(file_list_slot.take(), |el, fl| el.child(fl))
-                }),
-        )
         .when(
             view.active_input == InputTarget::WorkspaceSearch
                 || !view.workspace.workspace_search_query.is_empty()
@@ -2487,9 +1773,11 @@ pub fn render_rail(
         .py_1()
         .gap_0()
         .bg(rgba8(chrome.bg_recessed))
-        .when(dock_right, |el| el.border_l_1())
-        .when(!dock_right, |el| el.border_r_1())
-        .border_color(rgba8(border));
+        .when(theme_id.is_high_contrast(), |el| {
+            el.when(dock_right, |el| el.border_l_1())
+                .when(!dock_right, |el| el.border_r_1())
+                .border_color(rgba8(border))
+        });
     for item in ActivityBarView::ALL {
         let is_active = view.activity_bar_view == item;
         activity_bar = activity_bar.child(
@@ -2509,6 +1797,12 @@ pub fn render_rail(
                 })
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .cursor_pointer()
+                .tooltip(hover_tooltip(
+                    item.label(),
+                    "Switch left sidebar view.",
+                    chrome,
+                    border,
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_activity_bar_view(item);
                     cx.notify();
@@ -2867,11 +2161,11 @@ pub fn render_rail(
                                 .py_0p5()
                                 .bg(rgba8(chrome.bg_canvas))
                                 .border_y_1()
-                                .border_color(rgba8(surface_pane_border_ref(
+                                .border_color(surface_raised_rim_ref(
                                     inline_focused,
                                     theme_id,
                                     chrome,
-                                )))
+                                ))
                                 .child(
                                     div().flex_1().min_w_0().text_xs().child(
                                         SrxTextInput {
@@ -2919,7 +2213,7 @@ pub fn render_rail(
                     };
                     el.child(bar)
                 })
-                .when_some(file_list_slot.take(), |el, fl| el.child(fl))
+                .child(render_explorer_body(view, cx))
                 .into_any_element()
         }
         ActivityBarView::Explorer => scroll_body.into_any_element(),
@@ -2997,7 +2291,7 @@ pub fn render_rail(
                         .rounded(px(chip_r))
                         .bg(rgba8(chrome.bg_canvas))
                         .border_1()
-                        .border_color(rgba8(surface_pane_border_ref(focused, theme_id, chrome)))
+                        .border_color(surface_raised_rim_ref(focused, theme_id, chrome))
                         .text_xs()
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3214,11 +2508,7 @@ pub fn render_rail(
                             .rounded(px(chip_r))
                             .bg(rgba8(chrome.bg_canvas))
                             .border_1()
-                            .border_color(rgba8(surface_pane_border_ref(
-                                commit_focused,
-                                theme_id,
-                                chrome,
-                            )))
+                            .border_color(surface_raised_rim_ref(commit_focused, theme_id, chrome))
                             .text_xs()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4845,6 +4135,11 @@ pub fn render_rail(
         .child(active_sidebar_body)
         .child(footer);
 
+    let top_bar_overlaid = view.resolved_chrome_policy().mask.hide_top_bar
+        && view.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
+        && !view.distraction_free;
+    let rail_r = morph_card_radius_px(intent).max(10.0);
+
     let root = div()
         .flex()
         .flex_row()
@@ -4852,16 +4147,687 @@ pub fn render_rail(
         .h_full()
         .flex_shrink_0()
         .min_h_0()
+        .overflow_hidden()
+        .when(top_bar_overlaid, |el| el.pt(px(40.0)))
+        .rounded(px(rail_r))
         .bg(morph_chrome_bg_palette_opacity(
             spec,
             intent,
             view.shell.chrome_opacity_effective_pct,
-        ));
+        ))
+        .border_1()
+        .border_color(surface_raised_rim_ref(false, theme_id, chrome))
+        .when(
+            !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+            |el| el.shadow_md(),
+        );
     if dock_right {
         root.child(sidebar_col).child(activity_bar)
     } else {
         root.child(activity_bar).child(sidebar_col)
     }
+}
+
+/// Renders the workspace file explorer body for the right inspector panel.
+pub(crate) fn render_explorer_body(
+    view: &SharbhDesktopView,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> AnyElement {
+    let theme_id = view.shell.theme_ref();
+    let spec = view.shell.active_palette();
+    let chrome = spec.chrome();
+    let border = surface_divider_ref(theme_id, chrome);
+    let intent = view.shell.active_effect_intent();
+    let chip_r = morph_chip_radius_px(intent);
+    let row_r = chip_r.min(6.0);
+    let dm = view.effective_density_metrics();
+    let row_px = dm.row_px as f32;
+    let row_py = dm.row_py as f32;
+    let kiosk = view.shell.is_kiosk_tv();
+    let active_rel = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .map(|d| d.rel_path.clone());
+
+    let mut filters = div().flex().flex_row().flex_wrap().gap_1().px_1();
+    for (label, query) in [
+        ("All", ""),
+        (".rs", ".rs"),
+        (".md", ".md"),
+        ("TOML", ".toml"),
+    ] {
+        let active = view.workspace.quick_open_query == query;
+        let q = query.to_owned();
+        filters = filters.child(
+            div()
+                .id(SharedString::from(format!("rail-filter-{label}")))
+                .px_2()
+                .py_1()
+                .rounded(px(morph_chip_radius_px(intent)))
+                .bg(rgba8(if active {
+                    chrome.bg_selection
+                } else {
+                    chrome.bg_recessed
+                }))
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .text_xs()
+                .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                .text_color(rgba8(if active {
+                    chrome.accent_primary
+                } else {
+                    chrome.fg_muted
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_quick_open_query(q.clone());
+                    cx.notify();
+                }))
+                .child(label),
+        );
+    }
+
+    let flat_filter_active = !view.workspace.quick_open_query.is_empty();
+    let match_limit = if flat_filter_active {
+        MAX_FLAT_FILTER_ROWS
+    } else {
+        view.workspace.files.len().max(256)
+    };
+    let matched_paths: Vec<String> = view
+        .workspace
+        .quick_open_results(match_limit)
+        .into_iter()
+        .map(|(entry, _)| entry.rel_path.clone())
+        .collect();
+    let total_files = view.workspace.files.len();
+    let matched_count = matched_paths.len();
+    let rows = Rc::new(build_explorer_tree_rows_with_dirs(
+        &matched_paths,
+        &view.explorer_empty_dirs,
+        &view.collapsed_dirs,
+        flat_filter_active,
+    ));
+
+    let mut file_list = div().flex().flex_col().gap_1();
+    if rows.is_empty() {
+        let card_r = morph_card_radius_px(intent);
+        let widget_style =
+            ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
+        let empty_card = build_rail_explorer_empty_card();
+        file_list = file_list.child(div().px_1().py_1().child(render_empty_state_card_div(
+            "rail-explorer-empty",
+            &empty_card,
+            &widget_style,
+        )));
+    } else {
+        let row_count = rows.len();
+        let rows_for_list = Rc::clone(&rows);
+        let active_rel_for_list = active_rel.clone();
+        let selected_rel_for_list = view.explorer_selected_path.clone();
+        let list_h = (row_count.min(24) as f32 * 24.0).clamp(160.0, 560.0);
+        file_list = file_list.child(
+            uniform_list(
+                "rail-explorer-list",
+                row_count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    let p_spec = this.shell.active_palette();
+                    let p_chrome = p_spec.chrome();
+                    let p_syn = p_spec.syntax();
+                    let mut items = Vec::with_capacity(range.len());
+                    for idx in range {
+                        let Some(row) = rows_for_list.get(idx) else {
+                            continue;
+                        };
+                        let is_selected =
+                            selected_rel_for_list.as_deref() == Some(row.path.as_str());
+                        if row.is_dir {
+                            let dir_path = row.path.clone();
+                            let sel_dir = row.path.clone();
+                            let ren_dir = row.path.clone();
+                            let del_dir = row.path.clone();
+                            let ctx_dir = row.path.clone();
+                            let pad_left =
+                                crate::gpui::widgets::clamped_tree_indent_px(8.0, 12.0, row.depth);
+                            let chevron = if row.is_collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            };
+                            items.push(
+                                div()
+                                    .id(SharedString::from(format!("rail-dir-{}", row.path)))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .pl(px(pad_left))
+                                    .pr(px(row_px))
+                                    .py(px(row_py))
+                                    .rounded(px(row_r))
+                                    .when(is_selected, |el| el.bg(rgba8(p_chrome.bg_selection)))
+                                    .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
+                                                    rel_path: ctx_dir.clone(),
+                                                    is_dir: true,
+                                                },
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.explorer_selected_path = Some(sel_dir.clone());
+                                        this.toggle_dir_collapsed(&dir_path);
+                                        cx.notify();
+                                    }))
+                                    .child(icon(chevron, 12.0, p_chrome.fg_muted))
+                                    .child(file_icon(
+                                        &row.path,
+                                        true,
+                                        !row.is_collapsed,
+                                        13.0,
+                                        p_syn,
+                                        p_chrome,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgba8(p_chrome.fg_secondary))
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(!kiosk && is_selected, |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "rail-rename-{idx}"
+                                                )))
+                                                .px_1()
+                                                .rounded(px(chip_r))
+                                                .text_xs()
+                                                .text_color(rgba8(p_chrome.fg_muted))
+                                                .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res =
+                                                        this.begin_explorer_rename(&ren_dir, true);
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("Ren"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("rail-del-{idx}")))
+                                                .px_1()
+                                                .rounded(px(chip_r))
+                                                .text_xs()
+                                                .text_color(rgba8(p_chrome.status_fail))
+                                                .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res = this
+                                                        .request_explorer_delete(&del_dir, true);
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        )
+                                    }),
+                            );
+                        } else {
+                            let rel = row.path.clone();
+                            let sel_file = row.path.clone();
+                            let ren_file = row.path.clone();
+                            let del_file = row.path.clone();
+                            let ctx_file = row.path.clone();
+                            let is_active =
+                                active_rel_for_list.as_deref() == Some(row.path.as_str());
+                            let pad_left =
+                                crate::gpui::widgets::clamped_tree_indent_px(20.0, 12.0, row.depth);
+                            items.push(
+                                div()
+                                    .id(SharedString::from(format!("rail-file-{}", row.path)))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .pl(px(pad_left))
+                                    .pr(px(row_px))
+                                    .py(px(row_py))
+                                    .rounded(px(row_r))
+                                    .when(is_active || is_selected, |el| {
+                                        el.bg(rgba8(p_chrome.bg_selection)).when(is_active, |el| {
+                                            el.border_l_2()
+                                                .border_color(rgba8(p_chrome.accent_primary))
+                                        })
+                                    })
+                                    .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
+                                                    rel_path: ctx_file.clone(),
+                                                    is_dir: false,
+                                                },
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.explorer_selected_path = Some(sel_file.clone());
+                                        let res = this.open_workspace_file(&rel);
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child(file_icon(
+                                        &row.path, false, false, 13.0, p_syn, p_chrome,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .when(is_active, |el| {
+                                                el.font_weight(FontWeight::MEDIUM)
+                                            })
+                                            .text_color(rgba8(if is_active {
+                                                p_chrome.fg_primary
+                                            } else {
+                                                p_chrome.fg_secondary
+                                            }))
+                                            .child(row.name.clone()),
+                                    )
+                                    .when(!kiosk && (is_selected || is_active), |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "rail-rename-{idx}"
+                                                )))
+                                                .px_1()
+                                                .rounded(px(chip_r))
+                                                .text_xs()
+                                                .text_color(rgba8(p_chrome.fg_muted))
+                                                .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res = this
+                                                        .begin_explorer_rename(&ren_file, false);
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("Ren"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("rail-del-{idx}")))
+                                                .px_1()
+                                                .rounded(px(chip_r))
+                                                .text_xs()
+                                                .text_color(rgba8(p_chrome.status_fail))
+                                                .hover(|s| s.bg(rgba8(p_chrome.bg_recessed)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res = this
+                                                        .request_explorer_delete(&del_file, false);
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        )
+                                    }),
+                            );
+                        }
+                    }
+                    items
+                }),
+            )
+            .w_full()
+            .h(px(list_h))
+            .track_scroll(&view.explorer_scroll),
+        );
+        if !flat_filter_active
+            && let Some(notice) =
+                crate::gpui::widgets::tree_truncation_label(matched_count, total_files)
+        {
+            file_list = file_list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(notice),
+            );
+        }
+    }
+
+    let trusted = view.shell.subsystems().workspace_trust.trusted;
+    let root_cnt = view.shell.subsystems().workspace_trust.roots.len();
+    div()
+        .id("inspector-explorer-body")
+        .debug_selector(|| "inspector-explorer-body".to_owned())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .min_w_0()
+                .px_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(if root_cnt > 1 {
+                            format!("FILES ({root_cnt})")
+                        } else {
+                            "FILES".to_owned()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("rail-trust-badge")
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .tooltip(hover_tooltip(
+                                    if trusted {
+                                        "Workspace: Trusted"
+                                    } else {
+                                        "Workspace: Restricted"
+                                    },
+                                    "Toggle workspace trust policy.",
+                                    chrome,
+                                    border,
+                                ))
+                                .when(!kiosk, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        let res =
+                                            this.execute_palette_action("workspace: toggle trust");
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                })
+                                .child(icon(
+                                    "shield",
+                                    12.0,
+                                    if trusted {
+                                        chrome.status_pass
+                                    } else {
+                                        chrome.status_warn
+                                    },
+                                )),
+                        )
+                        .when(!kiosk, |el| {
+                            el.child(
+                                div()
+                                    .id("rail-explorer-new-file")
+                                    .debug_selector(|| "rail-explorer-new-file".to_owned())
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(chip_r))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .tooltip(hover_tooltip(
+                                        "New File",
+                                        "Create a file in the selected folder.",
+                                        chrome,
+                                        border,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let parent = this
+                                            .explorer_selected_path
+                                            .as_deref()
+                                            .and_then(|p| p.rsplit_once('/').map(|(d, _)| d))
+                                            .map(str::to_owned);
+                                        let res = this.begin_explorer_new_file(parent.as_deref());
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child(icon("file-plus", 12.0, chrome.fg_secondary)),
+                            )
+                            .child(
+                                div()
+                                    .id("rail-explorer-new-folder")
+                                    .debug_selector(|| "rail-explorer-new-folder".to_owned())
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(chip_r))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .tooltip(hover_tooltip(
+                                        "New Folder",
+                                        "Create a folder in the selected directory.",
+                                        chrome,
+                                        border,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let parent = this
+                                            .explorer_selected_path
+                                            .as_deref()
+                                            .and_then(|p| p.rsplit_once('/').map(|(d, _)| d))
+                                            .map(str::to_owned);
+                                        let res = this.begin_explorer_new_folder(parent.as_deref());
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child(icon("folder-plus", 12.0, chrome.fg_secondary)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("rail-rescan")
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .tooltip(hover_tooltip(
+                                    "Refresh Files",
+                                    "Rescan workspace files and folders.",
+                                    chrome,
+                                    border,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.rescan_workspace().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(icon("refresh", 12.0, chrome.fg_muted)),
+                        ),
+                ),
+        )
+        .when_some(view.explorer_inline_op.clone(), |el, op| {
+            let focused = view.active_input == InputTarget::ExplorerInline;
+            let bar = match op {
+                ExplorerInlineOp::ConfirmDelete { target_rel, .. } => div()
+                    .id("rail-explorer-inline-bar")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_fail))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .child(format!("Delete {target_rel}?")),
+                    )
+                    .child(
+                        div()
+                            .id("rail-explorer-inline-ok")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.status_fail))
+                            .text_xs()
+                            .text_color(rgba8(chrome.bg_canvas))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.commit_explorer_inline();
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child("Delete"),
+                    )
+                    .child(
+                        div()
+                            .id("rail-explorer-inline-cancel")
+                            .px_1()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_explorer_inline();
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    ),
+                ExplorerInlineOp::NewFile { .. }
+                | ExplorerInlineOp::NewFolder { .. }
+                | ExplorerInlineOp::Rename { .. } => {
+                    let placeholder = match &op {
+                        ExplorerInlineOp::NewFile { .. } => "new-file.rs",
+                        ExplorerInlineOp::NewFolder { .. } => "new-folder",
+                        _ => "new-name",
+                    };
+                    let display = if focused {
+                        view.ime_state
+                            .display_with_preedit(&view.explorer_inline_buf)
+                    } else {
+                        view.explorer_inline_buf.clone()
+                    };
+                    let guard = DropPasteGuard::new();
+                    let bounds_slot = if focused {
+                        view.ime_state.bounds_cell()
+                    } else {
+                        Rc::new(Cell::new(None))
+                    };
+                    div()
+                        .id("rail-explorer-inline-bar")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(surface_raised_rim_ref(focused, theme_id, chrome))
+                        .child(
+                            div().flex_1().min_w_0().text_xs().child(
+                                SrxTextInput {
+                                    id: "explorer-inline-input",
+                                    guard: &guard,
+                                    text: &display,
+                                    placeholder,
+                                    focused,
+                                    fg: rgba8(chrome.fg_primary),
+                                    muted: rgba8(chrome.fg_muted),
+                                    caret_bg: rgba8(chrome.accent_primary),
+                                    bounds_slot,
+                                }
+                                .render(),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("rail-explorer-inline-ok")
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.commit_explorer_inline();
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("OK"),
+                        )
+                        .child(
+                            div()
+                                .id("rail-explorer-inline-cancel")
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .text_xs()
+                                .text_color(rgba8(chrome.fg_muted))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_explorer_inline();
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        )
+                }
+            };
+            el.child(bar)
+        })
+        .child(filters)
+        .child(file_list)
+        .into_any_element()
 }
 
 #[cfg(test)]

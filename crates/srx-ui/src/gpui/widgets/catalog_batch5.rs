@@ -10,6 +10,7 @@ use srx_kit::{
 };
 
 use super::controls::ControlStyle;
+use super::input::placeholder_color;
 use super::{sanitize_ui_text, sanitized_selector};
 
 const MAX_TEXT_AREA_ROWS: usize = 256;
@@ -51,7 +52,7 @@ pub fn render_text_area_div(
             div()
                 .min_w_0()
                 .text_xs()
-                .text_color(style.muted)
+                .text_color(placeholder_color(style.muted))
                 .child(sanitize_ui_text(model.placeholder())),
         );
     } else {

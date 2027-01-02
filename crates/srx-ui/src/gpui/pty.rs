@@ -6,11 +6,13 @@
 
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
-    TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_terminal_bg_palette, pty_padding_insets_px,
-    resolve_terminal_mono_font, rgba8,
+    TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, allows_elevation_shadow_ref, hsla8,
+    morph_card_radius_px, morph_chip_radius_px, morph_terminal_bg_palette, pty_padding_insets_px,
+    resolve_terminal_mono_font, rgba8, surface_divider_ref, surface_raised_rim_ref,
 };
-use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_state_card_div};
+use crate::gpui::widgets::{
+    ControlStyle, hover_tooltip, render_alert_banner_div, render_empty_state_card_div,
+};
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
     MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS, TerminalColorExt,
@@ -709,8 +711,9 @@ pub fn render_terminal_pane(
         .overflow_y_scroll()
         .py_1()
         .bg(rgba8(chrome.bg_canvas))
-        .border_l_1()
-        .border_color(rgba8(border));
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_l_1().border_color(rgba8(border))
+        });
     for (idx, sess) in scoped_sessions
         .into_iter()
         .take(MAX_PTY_SESSION_TABS)
@@ -1150,8 +1153,9 @@ pub fn render_terminal_pane(
         .h(px(35.0))
         .px_3()
         .bg(rgba8(chrome.bg_canvas))
-        .border_b_1()
-        .border_color(rgba8(border))
+        .when(theme_id.is_high_contrast(), |el| {
+            el.border_b_1().border_color(rgba8(border))
+        })
         .child(drawer_tabs_strip)
         .child(
             div()
@@ -1206,6 +1210,12 @@ pub fn render_terminal_pane(
                                 .text_size(px(11.0))
                                 .text_color(rgba8(chrome.accent_primary))
                                 .cursor_pointer()
+                                .tooltip(hover_tooltip(
+                                    "Copy Selection",
+                                    "Copy selected terminal text to clipboard.",
+                                    chrome,
+                                    surface_divider_ref(theme_id, chrome),
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(text) = this.copy_terminal_selection() {
                                         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1223,8 +1233,15 @@ pub fn render_terminal_pane(
                                 .rounded(px(2.0))
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_pointer()
+                                .tooltip(hover_tooltip(
+                                    "New Terminal",
+                                    "Start a new interactive shell session.",
+                                    chrome,
+                                    surface_divider_ref(theme_id, chrome),
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_terminal_and_focus();
+                                    this.start_live_stream_loop(cx);
                                     cx.notify();
                                 }))
                                 .child(icon("plus", 12.0, chrome.fg_secondary)),
@@ -1237,6 +1254,12 @@ pub fn render_terminal_pane(
                             .rounded(px(2.0))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .cursor_pointer()
+                            .tooltip(hover_tooltip(
+                                "Clear Output",
+                                "Clear buffered output for the active shell.",
+                                chrome,
+                                surface_divider_ref(theme_id, chrome),
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.clear_selected_session_output();
                                 cx.notify();
@@ -1251,6 +1274,12 @@ pub fn render_terminal_pane(
                                 .rounded(px(2.0))
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_pointer()
+                                .tooltip(hover_tooltip(
+                                    "Kill Session",
+                                    "Terminate the active shell session.",
+                                    chrome,
+                                    surface_divider_ref(theme_id, chrome),
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let res = this.kill_selected_session();
                                     this.apply_action_status(res);
@@ -1270,6 +1299,16 @@ pub fn render_terminal_pane(
                         .text_size(px(12.0))
                         .text_color(rgba8(chrome.fg_muted))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            if is_maximized {
+                                "Restore Panel"
+                            } else {
+                                "Maximize Panel"
+                            },
+                            "Toggle full-height terminal drawer.",
+                            chrome,
+                            surface_divider_ref(theme_id, chrome),
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_maximized = !this.terminal_maximized;
                             cx.notify();
@@ -1283,9 +1322,17 @@ pub fn render_terminal_pane(
                         .rounded(px(2.0))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            "Close Terminal Panel",
+                            "Hide the bottom terminal and diagnostics drawer.",
+                            chrome,
+                            surface_divider_ref(theme_id, chrome),
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_drawer_open = false;
                             this.terminal_maximized = false;
+                            this.workspace.splits.bottom_dock.open = false;
+                            this.active_input = InputTarget::ChatComposer;
                             this.persist_workbench_layout();
                             cx.notify();
                         }))
@@ -1832,8 +1879,13 @@ pub fn render_terminal_pane(
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .border_t_1()
-            .border_color(rgba8(border))
+            .rounded(px(card_r))
+            .border_1()
+            .border_color(surface_raised_rim_ref(is_focused, theme_id, chrome))
+            .when(
+                !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+                |el| el.shadow_md(),
+            )
             .bg(rgba8(chrome.bg_canvas))
             .child(drawer_bar)
             .child(body);
@@ -1847,8 +1899,13 @@ pub fn render_terminal_pane(
         .min_h_0()
         .min_w_0()
         .overflow_hidden()
-        .border_t_1()
-        .border_color(rgba8(border))
+        .rounded(px(card_r))
+        .border_1()
+        .border_color(surface_raised_rim_ref(is_focused, theme_id, chrome))
+        .when(
+            !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+            |el| el.shadow_md(),
+        )
         .bg(rgba8(ansi.terminal_bg))
         .child(drawer_bar)
         .child(

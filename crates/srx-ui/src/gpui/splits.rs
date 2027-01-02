@@ -1,10 +1,9 @@
 //! Interactive drag-resize sashes for the desktop workbench panes (`design/workbench.md`).
 
-use crate::gpui::tokens::rgba8;
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled,
-    div, px,
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Styled, div,
+    prelude::FluentBuilder, px,
 };
 use srx_icons::theme::Rgba8;
 
@@ -17,27 +16,27 @@ pub enum ResizeHandle {
     TerminalDock,
 }
 
-/// Renders a 4 px vertical drag-resize sash between horizontal sibling panes.
+/// Renders a 6 px transparent vertical drag-resize gutter between horizontal sibling panes.
 pub fn render_vertical_sash(
     id: &'static str,
     handle: ResizeHandle,
     active: bool,
     accent_color: Rgba8,
-    line_color: Rgba8,
+    _line_color: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
-    let accent = rgba8(accent_color);
-    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 140);
-    let line = rgba8(line_color);
+    let accent = crate::gpui::tokens::with_alpha(accent_color, 180);
+    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 96);
     div()
         .id(id)
         .flex()
         .flex_row()
         .items_stretch()
         .justify_center()
-        .w(px(4.0))
+        .w(px(6.0))
         .flex_shrink_0()
         .cursor_col_resize()
+        .when(active, |el| el.bg(accent))
         .hover(move |s| s.bg(hover_accent))
         .on_mouse_down(
             MouseButton::Left,
@@ -50,35 +49,29 @@ pub fn render_vertical_sash(
                 cx.notify();
             }),
         )
-        .child(
-            div()
-                .w(px(1.0))
-                .h_full()
-                .bg(if active { accent } else { line }),
-        )
 }
 
-/// Renders a 4 px horizontal drag-resize sash between vertically stacked panes.
+/// Renders a 6 px transparent horizontal drag-resize gutter between vertically stacked panes.
 pub fn render_horizontal_sash(
     id: &'static str,
     handle: ResizeHandle,
     active: bool,
     accent_color: Rgba8,
-    line_color: Rgba8,
+    _line_color: Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
-    let accent = rgba8(accent_color);
-    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 140);
-    let line = rgba8(line_color);
+    let accent = crate::gpui::tokens::with_alpha(accent_color, 180);
+    let hover_accent = crate::gpui::tokens::with_alpha(accent_color, 96);
     div()
         .id(id)
         .flex()
         .flex_col()
         .items_stretch()
         .justify_center()
-        .h(px(4.0))
+        .h(px(6.0))
         .flex_shrink_0()
         .cursor_row_resize()
+        .when(active, |el| el.bg(accent))
         .hover(move |s| s.bg(hover_accent))
         .on_mouse_down(
             MouseButton::Left,
@@ -90,11 +83,5 @@ pub fn render_horizontal_sash(
                 }
                 cx.notify();
             }),
-        )
-        .child(
-            div()
-                .h(px(1.0))
-                .w_full()
-                .bg(if active { accent } else { line }),
         )
 }

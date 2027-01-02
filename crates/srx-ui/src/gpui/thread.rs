@@ -2,17 +2,17 @@
 //! (`design/workbench.md` Wave 2 Phase 7).
 
 use crate::antigravity::{ThreadCard, format_short_change_id};
-use crate::gpui::assets::icon;
+use crate::gpui::assets::{icon, sharbh_brand_icon_image};
 use crate::gpui::tokens::{
-    hsla8, morph_card_radius_px, morph_chip_radius_px, resolve_mono_font, rgba8,
-    surface_divider_ref, surface_pane_border_ref,
+    allows_elevation_shadow_ref, hsla8, morph_card_radius_px, morph_chip_radius_px,
+    resolve_mono_font, rgba8, surface_divider_ref, surface_pane_border_ref, surface_raised_rim_ref,
 };
 use crate::gpui::widgets::{SrxTextInput, hover_tooltip};
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use gpui::{
     ClipboardItem, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, img,
     prelude::FluentBuilder, px,
 };
 use srx_kit::{ChatMode, ThreadCardKind};
@@ -1469,13 +1469,74 @@ pub fn render_thread_stage(
         })
     };
 
+    let pet_streaming = view.chat_composer_model.is_streaming();
+    let pet_connected = view.shell.live_state().connected;
+    let pet_mood_dot = if pet_streaming || pet_connected {
+        chrome.status_pass
+    } else {
+        chrome.accent_primary
+    };
+    let pet_tooltip_desc = if pet_streaming {
+        "Active turn running · Sharbh companion is watching."
+    } else if pet_connected {
+        "Daemon connected · Ready for commands."
+    } else {
+        "Local-first mode · Ready for commands."
+    };
+
     div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .gap(px(gap))
+        .child(
+            div()
+                .id("sharbh-pet-companion")
+                .debug_selector(|| "sharbh-pet-companion".to_owned())
+                .absolute()
+                .top(px(14.0))
+                .right(px(18.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_1p5()
+                .py_1()
+                .rounded_full()
+                .bg(rgba8(chrome.bg_elevated))
+                .border_1()
+                .border_color(surface_raised_rim_ref(false, theme_id, chrome))
+                .when(
+                    !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+                    |el| el.shadow_sm(),
+                )
+                .cursor_pointer()
+                .tooltip(hover_tooltip(
+                    "Sharbh Companion",
+                    pet_tooltip_desc,
+                    chrome,
+                    border,
+                ))
+                .child(if let Some(brand_img) = sharbh_brand_icon_image() {
+                    img(brand_img)
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(6.0))
+                        .into_any_element()
+                } else {
+                    icon("sharbh-mark", 16.0, chrome.accent_primary).into_any_element()
+                })
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(rgba8(pet_mood_dot)),
+                ),
+        )
         .when_some(blocked_banner, |el, banner| el.child(banner))
         .when_some(active_thread_hub_bar, |el, bar| el.child(bar))
         .when(!open_comments.is_empty(), |el| el.child(delta_comments_box))
@@ -1597,14 +1658,22 @@ pub fn render_thread_stage(
                 .overflow_y_scroll()
                 .track_scroll(&view.thread_scroll)
                 .when(is_empty_thread, |el| {
-                    el.justify_center().items_center().child(
+                    el.justify_end().items_center().pb_2().child(
                         div()
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap_2()
                             .px_4()
-                            .child(icon("sharbh-mono", 28.0, chrome.accent_primary))
+                            .child(if let Some(brand_img) = sharbh_brand_icon_image() {
+                                img(brand_img)
+                                    .w(px(56.0))
+                                    .h(px(56.0))
+                                    .rounded(px(14.0))
+                                    .into_any_element()
+                            } else {
+                                icon("sharbh-mark", 36.0, chrome.accent_primary).into_any_element()
+                            })
                             .child(
                                 div()
                                     .text_lg()
@@ -1623,6 +1692,7 @@ pub fn render_thread_stage(
                 .when(!is_empty_thread, |el| el.child(feed)),
         )
         .when(!kiosk && view.oc.active_session_id.is_some(), |el| {
+            let active_mode = view.oc.agent_mode.clone();
             let mut bar = div()
                 .id("thread-oc-session-bar")
                 .debug_selector(|| "thread-oc-session-bar".to_owned())
@@ -1640,19 +1710,25 @@ pub fn render_thread_stage(
                     div()
                         .id("thread-oc-mode")
                         .debug_selector(|| "thread-oc-mode".to_owned())
-                        .px_2()
-                        .py_0p5()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba8(chrome.accent_primary))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            format!("Mode: {active_mode}"),
+                            "Cycle the active session agent mode.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.oc_cycle_agent_mode();
                             cx.notify();
                         }))
-                        .child(view.oc.agent_mode.clone()),
+                        .child(icon("sliders", 13.0, chrome.accent_primary)),
                 )
                 .child({
                     let rules = view
@@ -1669,18 +1745,25 @@ pub fn render_thread_stage(
                     div()
                         .id("thread-roam-place")
                         .debug_selector(|| "thread-roam-place".to_owned())
-                        .px_1p5()
-                        .py_0p5()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_secondary))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            label,
+                            "Open the active Roam place and instructions.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_activity_bar_view(crate::gpui_app::ActivityBarView::Roam);
                             cx.notify();
                         }))
-                        .child(label)
+                        .child(icon("compass", 13.0, chrome.fg_secondary))
                 })
                 .child({
                     let mode_label = match view.roam.workspace.chat_mode {
@@ -1691,43 +1774,112 @@ pub fn render_thread_stage(
                     div()
                         .id("thread-roam-chat-mode")
                         .debug_selector(|| "thread-roam-chat-mode".to_owned())
-                        .px_1p5()
-                        .py_0p5()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .text_color(rgba8(chrome.accent_primary))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            mode_label,
+                            "Cycle Roam chat routing mode.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let res = this.roam_cycle_chat_mode().map(|_| ());
                             this.apply_action_status(res);
                             cx.notify();
                         }))
-                        .child(mode_label)
+                        .child(icon("message-square", 13.0, chrome.accent_primary))
                 });
-            for (id, label, action_idx) in [
-                ("thread-oc-compact", "Compact", 0u8),
-                ("thread-oc-fork", "Fork", 1u8),
-                ("thread-oc-undo", "Undo", 2u8),
-                ("thread-oc-redo", "Redo", 3u8),
-                ("thread-oc-archive", "Archive", 4u8),
-                ("thread-oc-interrupt", "Stop", 5u8),
-                ("thread-oc-stage-revert", "Stage", 6u8),
-                ("thread-oc-export", "Export", 7u8),
-                ("thread-oc-rename", "Rename", 8u8),
-                ("thread-oc-move", "Move", 9u8),
+            for (id, glyph, title, desc, action_idx) in [
+                (
+                    "thread-oc-compact",
+                    "minimize",
+                    "Compact",
+                    "Summarize older turns to free context.",
+                    0u8,
+                ),
+                (
+                    "thread-oc-fork",
+                    "git-fork",
+                    "Fork",
+                    "Branch a new session from this point.",
+                    1u8,
+                ),
+                (
+                    "thread-oc-undo",
+                    "undo",
+                    "Undo",
+                    "Revert the latest session turn.",
+                    2u8,
+                ),
+                (
+                    "thread-oc-redo",
+                    "redo",
+                    "Redo",
+                    "Reapply the reverted session turn.",
+                    3u8,
+                ),
+                (
+                    "thread-oc-archive",
+                    "archive",
+                    "Archive",
+                    "Archive this session from the active list.",
+                    4u8,
+                ),
+                (
+                    "thread-oc-interrupt",
+                    "stop",
+                    "Stop",
+                    "Interrupt the active turn immediately.",
+                    5u8,
+                ),
+                (
+                    "thread-oc-stage-revert",
+                    "history",
+                    "Stage Revert",
+                    "Stage a reversible checkpoint rollback.",
+                    6u8,
+                ),
+                (
+                    "thread-oc-export",
+                    "download",
+                    "Export",
+                    "Export a sanitized JSON snapshot.",
+                    7u8,
+                ),
+                (
+                    "thread-oc-rename",
+                    "edit",
+                    "Rename",
+                    "Rename the current session title.",
+                    8u8,
+                ),
+                (
+                    "thread-oc-move",
+                    "external-link",
+                    "Move",
+                    "Move this session to another worktree.",
+                    9u8,
+                ),
             ] {
                 bar = bar.child(
                     div()
                         .id(id)
                         .debug_selector(move || id.to_owned())
-                        .px_1p5()
-                        .py_0p5()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_muted))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(title, desc, chrome, border))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             match action_idx {
                                 0 => this.oc_compact(),
@@ -1755,7 +1907,7 @@ pub fn render_thread_stage(
                             }
                             cx.notify();
                         }))
-                        .child(label),
+                        .child(icon(glyph, 13.0, chrome.fg_muted)),
                 );
             }
             let find_focused = view.active_input == InputTarget::OcTimelineFind;
@@ -1777,7 +1929,7 @@ pub fn render_thread_stage(
                         .bg(rgba8(chrome.bg_recessed))
                         .when(find_focused, |el| {
                             el.border_1()
-                                .border_color(rgba8(surface_pane_border_ref(true, theme_id, chrome)))
+                                .border_color(surface_raised_rim_ref(true, theme_id, chrome))
                         })
                         .text_xs()
                         .cursor_pointer()
@@ -1865,11 +2017,11 @@ pub fn render_thread_stage(
                                 .rounded(px(chip_r))
                                 .bg(rgba8(chrome.bg_canvas))
                                 .border_1()
-                                .border_color(rgba8(surface_pane_border_ref(
+                                .border_color(surface_raised_rim_ref(
                                     rename_focused,
                                     theme_id,
                                     chrome,
-                                )))
+                                ))
                                 .text_xs()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1971,11 +2123,11 @@ pub fn render_thread_stage(
                                 .rounded(px(chip_r))
                                 .bg(rgba8(chrome.bg_canvas))
                                 .border_1()
-                                .border_color(rgba8(surface_pane_border_ref(
+                                .border_color(surface_raised_rim_ref(
                                     move_focused,
                                     theme_id,
                                     chrome,
-                                )))
+                                ))
                                 .text_xs()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2286,7 +2438,16 @@ pub fn render_thread_stage(
                                 .items_center()
                                 .gap_2()
                                 .when(!is_empty_zero_backend, |el| {
-                                    el.child(icon("sharbh-mono", 18.0, chrome.accent_primary))
+                                    el.child(if let Some(brand_img) = sharbh_brand_icon_image() {
+                                        img(brand_img)
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded(px(5.0))
+                                            .into_any_element()
+                                    } else {
+                                        icon("sharbh-mark", 18.0, chrome.accent_primary)
+                                            .into_any_element()
+                                    })
                                 })
                                 .child(
                                     div()
@@ -2584,6 +2745,8 @@ pub fn render_thread_stage(
                             .debug_selector(|| "workbench-backend-dropdown-menu".to_owned())
                             .w_full()
                             .max_w(px(760.0))
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
                             .mx_auto()
                             .flex()
                             .flex_col()
@@ -2592,8 +2755,15 @@ pub fn render_thread_stage(
                             .rounded(px(card_r.max(8.0)))
                             .bg(rgba8(chrome.bg_overlay))
                             .border_1()
-                            .border_color(rgba8(border));
-                        for backend in &view.chat_backends {
+                            .border_color(surface_raised_rim_ref(false, theme_id, chrome))
+                            .when(
+                                !theme_id.is_high_contrast()
+                                    && allows_elevation_shadow_ref(theme_id),
+                                |el| el.shadow_lg(),
+                            );
+                        let mut sorted_backends: Vec<_> = view.chat_backends.iter().collect();
+                        sorted_backends.sort_by_key(|b| !b.available);
+                        for backend in sorted_backends {
                             let profile_id = backend.profile_id.clone();
                             let selected =
                                 view.selected_backend_id.as_deref() == Some(profile_id.as_str());
@@ -2857,11 +3027,15 @@ pub fn render_thread_stage(
                     .rounded(px(card_r.max(10.0)))
                     .bg(rgba8(chrome.bg_elevated))
                     .border_1()
-                    .border_color(rgba8(surface_pane_border_ref(
+                    .border_color(surface_raised_rim_ref(
                         composer_focused,
                         theme_id,
                         chrome,
-                    )))
+                    ))
+                    .when(
+                        !theme_id.is_high_contrast() && allows_elevation_shadow_ref(theme_id),
+                        |el| el.shadow_md(),
+                    )
                     .child(
                         div()
                             .id("thread-composer-input")
@@ -3133,7 +3307,9 @@ pub fn render_thread_stage(
                     ),
             )
             .when(
-                view.oc.nodes.is_empty() && view.chat_timeline.block_count() == 0,
+                !is_empty_thread
+                    && view.oc.nodes.is_empty()
+                    && view.chat_timeline.block_count() == 0,
                 |box_el| {
                 box_el.child(
                     div()
@@ -3157,6 +3333,7 @@ pub fn render_thread_stage(
                 )
             })
         })
+        .when(is_empty_thread, |el| el.child(div().flex_1().min_h(px(24.0))))
 }
 
 fn render_thread_card(

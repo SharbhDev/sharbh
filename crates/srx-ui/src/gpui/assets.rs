@@ -14,6 +14,20 @@ thread_local! {
     static ICON_CACHE: RefCell<IconPathCache> = RefCell::new(IconPathCache::new());
 }
 
+/// Decodes and caches the embedded v4 Sharbh brand emblem (`brand/assets/icon.jpg`).
+#[must_use]
+pub fn sharbh_brand_icon_image() -> Option<std::sync::Arc<gpui::RenderImage>> {
+    static BRAND_ICON: std::sync::OnceLock<Option<std::sync::Arc<gpui::RenderImage>>> =
+        std::sync::OnceLock::new();
+    BRAND_ICON
+        .get_or_init(|| {
+            let bytes = include_bytes!("../../../../brand/assets/icon.jpg");
+            let decoded = crate::media::decode_local_raster_bounded(bytes).ok()?;
+            crate::gpui::overlays::decoded_raster_to_render_image(&decoded)
+        })
+        .clone()
+}
+
 /// Maps workbench icon slugs onto canonical first-party `srx-icons` [`UiIcon`] identifiers.
 #[must_use]
 pub fn resolve_ui_icon(name: &str) -> UiIcon {

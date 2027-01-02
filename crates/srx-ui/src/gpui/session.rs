@@ -597,8 +597,29 @@ impl SharbhDesktopView {
         self.session_cursor_trackers.remove(&session_id);
         self.last_term_dims.remove(&session_id);
         if self.selected_session.as_deref() == Some(session_id.as_str()) {
-            self.selected_session = None;
             self.term_selection = None;
+            let next_alive = self
+                .shell
+                .live_state()
+                .sessions
+                .iter()
+                .find(|s| s.session_id != session_id && s.alive)
+                .or_else(|| {
+                    self.shell
+                        .live_state()
+                        .sessions
+                        .iter()
+                        .find(|s| s.session_id != session_id)
+                })
+                .map(|s| s.session_id.clone());
+            self.selected_session = next_alive;
+            if self.selected_session.is_none() {
+                self.terminal_drawer_open = false;
+                self.terminal_maximized = false;
+                self.workspace.splits.bottom_dock.open = false;
+                self.active_input = InputTarget::ChatComposer;
+                self.persist_workbench_layout();
+            }
         }
         self.refresh_daemon_with_status(format!("Killed session {session_id}."));
         Ok(())
