@@ -20801,7 +20801,8 @@ fn zed_phase51_inline_git_hunk_diff_preview_and_toggle() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_and_offline() {
+fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_and_offline()
+-> Result<(), Box<dyn std::error::Error>> {
     let base = std::env::temp_dir().join(format!(
         "srx-ui-cmds-{}-{}",
         std::process::id(),
@@ -20812,24 +20813,23 @@ fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_an
     ));
     let srx_cmds = base.join(".srx").join("commands");
     let oc_cmds = base.join(".opencode").join("commands");
-    std::fs::create_dir_all(&srx_cmds).expect("create .srx/commands");
-    std::fs::create_dir_all(&oc_cmds).expect("create .opencode/commands");
+    std::fs::create_dir_all(&srx_cmds)?;
+    std::fs::create_dir_all(&oc_cmds)?;
 
     std::fs::write(
         srx_cmds.join("review-pr.md"),
         "---\ndescription: Review PR\nagent: plan\n---\nInspect $1 ($ARGUMENTS).",
-    )
-    .expect("write srx review-pr");
-    std::fs::write(oc_cmds.join("review-pr.md"), "Old body.").expect("write oc review-pr");
-    std::fs::write(srx_cmds.join("init.md"), "Must not shadow reserved.").expect("write init");
+    )?;
+    std::fs::write(oc_cmds.join("review-pr.md"), "Old body.")?;
+    std::fs::write(srx_cmds.join("init.md"), "Must not shadow reserved.")?;
 
     let escape = base.join("escape.md");
-    std::fs::write(&escape, "Escaped.").expect("write escape");
+    std::fs::write(&escape, "Escaped.")?;
     #[cfg(unix)]
     let _ = std::os::unix::fs::symlink(&escape, srx_cmds.join("sym.md"));
 
     let tpl = crate::gpui::opencode::resolve_desktop_workspace_command(&base, "review-pr")
-        .expect("resolve review-pr");
+        .ok_or("resolve review-pr")?;
     assert_eq!(tpl.description, "Review PR");
     assert_eq!(tpl.agent.as_deref(), Some("Plan"));
     assert_eq!(
@@ -20866,6 +20866,7 @@ fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_an
     );
 
     let _ = std::fs::remove_dir_all(&base);
+    Ok(())
 }
 
 #[test]
