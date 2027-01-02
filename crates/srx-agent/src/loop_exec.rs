@@ -3112,7 +3112,20 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         {
             return Ok(());
         }
-        std::fs::write(&lazy.need_flag, b"1")
+        let flag_parent = lazy
+            .need_flag
+            .parent()
+            .ok_or_else(|| "turn worktree request failed: missing parent dir".to_owned())?;
+        let flag_name = lazy
+            .need_flag
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "turn worktree request failed: invalid flag name".to_owned())?;
+        use srx_sys::OsFs;
+        let confined = srx_sys::ConfinedDir::open(flag_parent)
+            .map_err(|e| format!("turn worktree request failed: {e}"))?;
+        srx_sys::NativeFs
+            .write_atomic_under(&confined, flag_name, b"1")
             .map_err(|e| format!("turn worktree request failed: {e}"))?;
         let started = Instant::now();
         loop {

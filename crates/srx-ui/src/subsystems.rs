@@ -674,7 +674,14 @@ impl TestExplorerPanel {
         discover_rust_files_walk(workspace_root, workspace_root, 0, &mut files);
         let mut total = 0usize;
         for (rel_posix, abs_path) in files {
-            let Ok(text) = std::fs::read_to_string(&abs_path) else {
+            let Ok(bytes) = srx_sys::read_regular_file_capped(
+                &abs_path,
+                MAX_TEST_SOURCE_FILE_BYTES,
+                "workspace Rust test source",
+            ) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
                 continue;
             };
             let discovered = discover_tests_in_source(&rel_posix, &text);
@@ -2963,5 +2970,46 @@ group = "build"
         let _ = std::fs::remove_dir_all(&dir);
         #[cfg(unix)]
         let _ = std::fs::remove_file(ext_file);
+    }
+
+    #[test]
+    fn hardening_discover_workspace_rust_tests_skips_symlink_and_oversized_rs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-test-discover-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir)?;
+
+        let ok_file = src_dir.join("ok.rs");
+        std::fs::write(&ok_file, "#[test]\nfn sample_ok() {}\n")?;
+
+        let huge_file = src_dir.join("huge.rs");
+        let file = std::fs::File::create(&huge_file)?;
+        file.set_len(super::MAX_TEST_SOURCE_FILE_BYTES + 1)?;
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&ok_file, src_dir.join("link.rs"))?;
+        }
+
+        let mut panel = super::TestExplorerPanel::default();
+        let count = panel
+            .discover_workspace_rust_tests(&dir)
+            .map_err(|e| format!("{e:?}"))?;
+        let has_ok = panel.find_case("src/ok.rs::sample_ok").is_some();
+        let has_huge = panel.find_case("src/huge.rs::sample_ok").is_some();
+        let has_link = panel.find_case("src/link.rs::sample_ok").is_some();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(count, 1);
+        assert!(has_ok);
+        assert!(!has_huge);
+        assert!(!has_link);
+        Ok(())
     }
 }

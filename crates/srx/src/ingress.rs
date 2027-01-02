@@ -591,9 +591,11 @@ pub fn cmd_cli_catalog(_action: CliCatalogAction) -> Result<(), String> {
 }
 
 #[cfg(any(unix, test))]
+const MAX_CLI_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+
+#[cfg(any(unix, test))]
 fn compute_bundle_dir_merkle_nofollow(root: &std::path::Path) -> Result<(String, usize), String> {
     const MAX_CLI_BUNDLE_FILES: usize = 16_384;
-    const MAX_CLI_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
 
     let root_meta = std::fs::symlink_metadata(root)
         .map_err(|e| format!("cannot stat bundle directory '{}': {e}", root.display()))?;
@@ -652,7 +654,13 @@ fn compute_bundle_dir_merkle_nofollow(root: &std::path::Path) -> Result<(String,
                     "bundle exceeds MAX_CLI_BUNDLE_FILES ({MAX_CLI_BUNDLE_FILES})"
                 ));
             }
-            let bytes = std::fs::read(&full_path)
+            let remaining = MAX_CLI_BUNDLE_BYTES.saturating_sub(total_bytes);
+            if meta.len() > remaining {
+                return Err(format!(
+                    "bundle exceeds MAX_CLI_BUNDLE_BYTES ({MAX_CLI_BUNDLE_BYTES})"
+                ));
+            }
+            let bytes = srx_sys::read_regular_file_capped(&full_path, remaining, &rel_path)
                 .map_err(|e| format!("cannot read bundle file '{rel_path}': {e}"))?;
             total_bytes = total_bytes.saturating_add(bytes.len() as u64);
             if total_bytes > MAX_CLI_BUNDLE_BYTES {
@@ -752,5 +760,31 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hardening_bundle_merkle_rejects_oversized_file() -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::env::temp_dir().join(format!(
+            "srx-ingress-merkle-oversize-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base)?;
+        let oversized = base.join("huge.bin");
+        let file = std::fs::File::create(&oversized)?;
+        file.set_len(super::MAX_CLI_BUNDLE_BYTES + 1)?;
+        let res = compute_bundle_dir_merkle_nofollow(&base);
+        let _ = std::fs::remove_dir_all(&base);
+        let err = match res {
+            Ok(_) => return Err("expected oversized bundle file rejection".into()),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("MAX_CLI_BUNDLE_BYTES"),
+            "unexpected error: {err}"
+        );
+        Ok(())
     }
 }
