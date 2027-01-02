@@ -2644,6 +2644,185 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_orchestration_runs_tasks_and_gates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live orch test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!("skipping live orch test: sibling srx-mcp binary not yet built");
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("or-s")?;
+        let repo_dir = temp_dir("or-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        std::fs::write(repo_dir.join("README.md"), "# orch parity\n")?;
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let build_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows run.list and denies run.create.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.run.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.run.create","arguments":{"name":"blocked"}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_plan[0]), "run.list failed: {}", r_plan[0]);
+        assert!(
+            r_plan[0]["result"]["structuredContent"]["items"]
+                .as_array()
+                .is_some(),
+            "run.list missing items: {}",
+            r_plan[0]
+        );
+        assert!(is_denied_response(&r_plan[1]));
+
+        // 2. Build mode creates a run, task, and human gate (scrubbing secrets).
+        let r_run = run_app_control_ndjson(
+            &build_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.run.create","arguments":{"name":"wave token=sk-proj-1234567890abcdefghijklmnop","max_depth":2}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_run[0]), "run.create failed: {}", r_run[0]);
+        assert!(!r_run[0].to_string().contains("sk-proj-"));
+        let run_id = r_run[0]["result"]["structuredContent"]["id"]
+            .as_str()
+            .ok_or("missing run id")?
+            .to_owned();
+
+        let task_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.task.create","arguments":{{"run_id":"{run_id}","title":"t1","spec":"implement"}}}}}}"#
+        );
+        let r_task = run_app_control_ndjson(&build_args, &[&task_req])?;
+        assert!(!is_denied_response(&r_task[0]), "task.create failed: {}", r_task[0]);
+        let task_id = r_task[0]["result"]["structuredContent"]["id"]
+            .as_str()
+            .ok_or("missing task id")?
+            .to_owned();
+
+        let gate_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.gate.create","arguments":{{"run_id":"{run_id}","task_id":"{task_id}","question":"approve token=sk-proj-1234567890abcdefghijklmnop?","options":["approve","reject"]}}}}}}"#
+        );
+        let r_gate = run_app_control_ndjson(&build_args, &[&gate_req])?;
+        assert!(!is_denied_response(&r_gate[0]), "gate.create failed: {}", r_gate[0]);
+        assert!(!r_gate[0].to_string().contains("sk-proj-"));
+        assert_eq!(
+            r_gate[0]["result"]["structuredContent"]["status"].as_str(),
+            Some("open")
+        );
+
+        // 3. Plan mode lists tasks, workers, and gates.
+        let tlist_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.task.list","arguments":{{"run_id":"{run_id}"}}}}}}"#
+        );
+        let wlist_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"srx.worker.list","arguments":{{"run_id":"{run_id}"}}}}}}"#
+        );
+        let glist_req = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"srx.gate.list","arguments":{{"run_id":"{run_id}"}}}}}}"#
+        );
+        let r_lists = run_app_control_ndjson(&plan_args, &[&tlist_req, &wlist_req, &glist_req])?;
+        assert!(
+            r_lists[0]["result"]["structuredContent"]["items"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|t| t["id"].as_str() == Some(task_id.as_str()))),
+            "task.list missing task: {}",
+            r_lists[0]
+        );
+        assert!(
+            r_lists[1]["result"]["structuredContent"]["items"]
+                .as_array()
+                .is_some(),
+            "worker.list missing items: {}",
+            r_lists[1]
+        );
+        assert!(
+            r_lists[2]["result"]["structuredContent"]["items"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|g| g["status"].as_str() == Some("open"))),
+            "gate.list missing open gate: {}",
+            r_lists[2]
+        );
+
+        // 4. Build mode marks the run completed.
+        let upd_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.run.update","arguments":{{"run_id":"{run_id}","status":"completed"}}}}}}"#
+        );
+        let r_upd = run_app_control_ndjson(&build_args, &[&upd_req])?;
+        assert!(!is_denied_response(&r_upd[0]), "run.update failed: {}", r_upd[0]);
+        assert_eq!(
+            r_upd[0]["result"]["structuredContent"]["status"].as_str(),
+            Some("completed")
+        );
+
+        Ok(())
+    }
 }
 
 #[test]
