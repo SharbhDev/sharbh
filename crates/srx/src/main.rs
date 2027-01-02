@@ -2449,9 +2449,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
             let mode = normalize_headless_mode(cli.mode.as_deref(), trimmed)?;
-            // `--agent` names the agent mode, as `srx chat` does. Resolve it with
-            // `--mode` and refuse a pair that selects different modes, before any
-            // daemon work, so a read-only run never turns into one that can edit.
             let explicit_agent = match cli.agent_mode.as_deref() {
                 Some(raw) => Some(opencode_cli::validate_cli_agent_mode(raw)?),
                 None => None,
@@ -2460,7 +2457,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .mode
                 .is_some()
                 .then(|| headless_mode_agent(mode).to_owned());
-            let daemon_agent_mode: String = match resolve_agent_mode(explicit_agent, mode_flag) {
+            // `--agent` or `--mode` names the turn mode. Resolve them, and refuse a
+            // pair that selects different modes, before any daemon work. When the
+            // command names no mode, the stored mode of the resumed session is read
+            // later, once the session id is known (#2129).
+            // A slash command such as `/plan` also names a mode, if it is not Build.
+            let mode_was_named = cli.agent_mode.is_some()
+                || cli.mode.is_some()
+                || headless_mode_agent(mode) != "Build";
+            let named_agent_mode: String = match resolve_agent_mode(explicit_agent, mode_flag) {
                 AgentModeChoice::Conflict { mode: m, agent: a } => {
                     eprintln!(
                         "--mode selects {m} but --agent selects {a}. Pass only one, or make them agree."
@@ -2468,19 +2473,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     return Ok(ExitCode::from(2));
                 }
                 AgentModeChoice::Resolved(resolved) => {
-                    if cli.agent_mode.is_none() && cli.mode.is_none() {
-                        headless_mode_agent(mode).to_owned()
-                    } else {
+                    if cli.agent_mode.is_some() || cli.mode.is_some() {
                         resolved
+                    } else {
+                        headless_mode_agent(mode).to_owned()
                     }
                 }
-            };
-            // `--agent` decides the mode of the turn, so the output names it. Else keep the
-            // value of `--mode` or of the slash command.
-            let shown_mode = if cli.agent_mode.is_some() {
-                daemon_agent_mode.as_str()
-            } else {
-                mode
             };
             let validated_model = match cli.model.as_deref() {
                 Some(raw) => Some(validate_headless_model_id(raw)?),
@@ -2520,6 +2518,36 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     opencode_cli::newest_chat_session_id(&state_dir, session_repo_id.as_deref())?
                 }
                 None => None,
+            };
+            // #2129: a resumed chat keeps its stored mode when the command names no
+            // mode, so a Plan or Explore chat stays read-only. Read the mode of the
+            // same session that gets the prompt. A new chat keeps the named-or-default
+            // mode, as before. An unreadable or unknown stored mode refuses the turn.
+            let used_stored_mode = existing_session_id.is_some() && !mode_was_named;
+            let daemon_agent_mode: String = match existing_session_id.as_deref() {
+                Some(resumed) if !mode_was_named => {
+                    match opencode_cli::resolve_resumed_agent_mode(
+                        &state_dir,
+                        resumed,
+                        false,
+                        &named_agent_mode,
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(msg) => {
+                            eprintln!("{msg}");
+                            return Ok(ExitCode::from(2));
+                        }
+                    }
+                }
+                _ => named_agent_mode.clone(),
+            };
+            // `--agent` decides the mode of the turn, so the output names it. A
+            // resumed chat that named no mode shows its stored mode. Else keep the
+            // value of `--mode` or of the slash command.
+            let shown_mode = if cli.agent_mode.is_some() || used_stored_mode {
+                daemon_agent_mode.as_str()
+            } else {
+                mode
             };
             let sid = if let Some(existing) = existing_session_id {
                 existing
@@ -3524,12 +3552,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     }
                     AgentModeChoice::Resolved(resolved) => resolved,
                 };
+                // A typed `--agent` (even `--agent Build`) or `--mode` is the user's
+                // choice for this turn. With no mode named, the resumed chat keeps its
+                // stored mode (#2129).
+                let mode_was_named = agent.is_some() || cli.mode.is_some();
                 opencode_cli::run_chat_prompt(
                     text,
                     session.or(cli.session_id),
                     continue_last || cli.continue_last,
                     model.or(cli.model),
                     resolved_agent,
+                    mode_was_named,
                     &delivery,
                     btw,
                     use_json,

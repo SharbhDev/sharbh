@@ -862,6 +862,40 @@ pub(crate) fn newest_chat_session_id(
     Ok(select_continue_session(&list, workspace_repo_id).map(|row| row.session_id.clone()))
 }
 
+/// Resolves the agent mode of a resumed turn (#2129). When the command names a
+/// mode, the user's choice counts. When the command names no mode, the stored
+/// mode of the same session counts, so a Plan or Explore chat stays read-only.
+/// When the stored mode cannot be read, or holds an unknown value, the turn is
+/// refused, so a resumed turn never silently widens to Build.
+pub(crate) fn resolve_resumed_agent_mode(
+    dir: &Path,
+    session_id: &str,
+    mode_was_named: bool,
+    named_mode: &str,
+) -> Result<String, String> {
+    if mode_was_named {
+        return Ok(named_mode.to_owned());
+    }
+    let detail: ChatSessionDetailResp = client::rpc_call(
+        dir,
+        SocketPlane::Client,
+        CMD_CHAT_SESSION_GET,
+        &ChatSessionIdReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .map_err(|_| {
+        format!(
+            "cannot read the stored mode of session {session_id}. Pass --agent or --mode to name the mode of this turn."
+        )
+    })?;
+    validate_cli_agent_mode(detail.session.agent_mode.trim()).map_err(|_| {
+        format!(
+            "session {session_id} has an unknown stored mode. Pass --agent or --mode to name the mode of this turn."
+        )
+    })
+}
+
 /// Dispatches `srx chat` / `srx -p` live turn execution against `srxd`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_chat_prompt(
@@ -870,6 +904,7 @@ pub fn run_chat_prompt(
     continue_last: bool,
     model_id: Option<String>,
     agent_mode: String,
+    mode_was_named: bool,
     delivery: &str,
     btw: bool,
     json: bool,
@@ -888,16 +923,18 @@ pub fn run_chat_prompt(
         delivery,
     )?;
     let workspace_repo = current_workspace_repo_id();
-    let sid = match validated_sid {
+    // Track whether the turn resumes an existing chat. A new chat keeps the
+    // named-or-default mode; a resumed chat reads its stored mode below (#2129).
+    let (sid, resumed) = match validated_sid {
         Some(id) => {
             if !json {
                 warn_if_cross_repo_session(&dir, &id, workspace_repo.as_deref());
             }
-            id
+            (id, true)
         }
         None if continue_last => {
             if let Some(newest) = newest_chat_session_id(&dir, workspace_repo.as_deref())? {
-                newest
+                (newest, true)
             } else {
                 let created: ChatSessionRecord = client::rpc_call(
                     &dir,
@@ -909,7 +946,7 @@ pub fn run_chat_prompt(
                         ..Default::default()
                     },
                 )?;
-                created.session_id
+                (created.session_id, false)
             }
         }
         None => {
@@ -923,8 +960,15 @@ pub fn run_chat_prompt(
                     ..Default::default()
                 },
             )?;
-            created.session_id
+            (created.session_id, false)
         }
+    };
+    // Read the stored mode from the same session that gets the prompt, so
+    // `--continue` cannot read one chat and write in another (#2129).
+    let agent_mode = if resumed {
+        resolve_resumed_agent_mode(&dir, &sid, mode_was_named, &agent_mode)?
+    } else {
+        agent_mode
     };
     let req = ChatPromptReq {
         session_id: sid.clone(),
@@ -5722,6 +5766,21 @@ mod tests {
         assert!(super::validate_cli_voice_check("   ", None, 9_500).is_err());
         assert!(super::validate_cli_voice_check("ok", None, 10_001).is_err());
         assert!(super::validate_cli_voice_check("ok", Some("s\u{202E}1"), 9_000).is_err());
+    }
+
+    #[test]
+    fn resolve_resumed_agent_mode_keeps_a_named_mode_without_a_daemon() {
+        // A named mode (even `--agent Build`) wins for the turn and returns before
+        // any daemon call, so a missing daemon does not matter (#2129).
+        let dir = std::path::Path::new("/nonexistent-srx-2129-mode");
+        assert_eq!(
+            super::resolve_resumed_agent_mode(dir, "sess-1", true, "Plan"),
+            Ok("Plan".to_owned())
+        );
+        assert_eq!(
+            super::resolve_resumed_agent_mode(dir, "sess-1", true, "Build"),
+            Ok("Build".to_owned())
+        );
     }
 
     #[test]
