@@ -716,4 +716,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify"
     ),
+    rec!(
+        "peg",
+        Flagship,
+        "Peg Solitaire Bitmask Jump",
+        "Policy and Invariants",
+        "Validates orthogonal jump-capture transitions on a 25-bit board with Cedar Jump.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0042-bootstrap.md",
+        "crates/srx-policy/src/lib.rs",
+        "security",
+        "10.1145/3649835",
+        "Cedar (2024)",
+        [
+            ("Bitmask board", "Zero-alloc 25-bit state grid"),
+            ("Jump guard", "Requires occupied midpoint and empty target"),
+            ("Cedar Jump", "Runs one legal orthogonal capture")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify"
+    ),
 ];

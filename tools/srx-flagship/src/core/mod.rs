@@ -35,6 +35,7 @@ pub mod maze;
 pub mod mesh;
 pub mod meteor;
 pub mod missile;
+pub mod peg;
 pub mod pinball;
 pub mod pipe;
 pub mod pool;

@@ -108,3 +108,5 @@ kata: 53-mirror-reflect-dir|developer|beginner|rustc_test|main.rs|reflects_beam_
 hint: 53-mirror-reflect-dir|Guard dir > 3 first and match mirror 0..=2 with XOR reflection.
 kata: 54-hanoi-min-moves|developer|beginner|rustc_test|main.rs|computes_minimum_hanoi_moves_without_overflow|Compute Minimum Hanoi Moves|Return 0 if disks == 0, else (1u64 << disks) - 1 saturating at u64::MAX when disks >= 64.
 hint: 54-hanoi-min-moves|Guard disks == 0 and subtract 1 from checked_shl(disks), defaulting to u64::MAX.
+kata: 55-peg-jump-valid|developer|beginner|rustc_test|main.rs|validates_orthogonal_peg_solitaire_jump_fail_closed|Validate Peg Solitaire Jump|Return true only for in-bounds orthogonal 2-cell jumps over an occupied midpoint into an empty cell.
+hint: 55-peg-jump-valid|Check bounds, abs_diff == 2 on one axis, occupied src and mid, and empty dst.

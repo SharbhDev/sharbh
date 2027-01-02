@@ -597,6 +597,17 @@ pub enum SortMutator {
     PrismPivot,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Peg solitaire board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PegMutator {
+    /// Sharbh `peg`: `B` runs the first legal orthogonal capture.
+    CedarJump,
+    /// Shulni `slagpeg`: `B` jumps from focus if legal, else first legal capture.
+    SlagClear,
+    /// Prangri `prismpeg`: `B` runs up to two consecutive legal captures.
+    PrismPair,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -653,6 +664,7 @@ pub trait WorldPack: Copy {
     fn lock_title(self) -> &'static str;
     fn beam_title(self) -> &'static str;
     fn sort_title(self) -> &'static str;
+    fn peg_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -707,6 +719,7 @@ pub trait WorldPack: Copy {
     fn lock_mutator(self) -> LockMutator;
     fn beam_mutator(self) -> BeamMutator;
     fn sort_mutator(self) -> SortMutator;
+    fn peg_mutator(self) -> PegMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -774,6 +787,7 @@ pub trait WorldPack: Copy {
     fn lock_caption_start(self) -> &'static str;
     fn beam_caption_start(self) -> &'static str;
     fn sort_caption_start(self) -> &'static str;
+    fn peg_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

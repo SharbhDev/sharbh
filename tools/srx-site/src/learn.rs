@@ -856,6 +856,8 @@ pub fn render_play_hub(
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Beam (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagbeam/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Beam (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismbeam/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Beam (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/beam/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Beam (Mandrh) {}</a></p>\n\
 <div class=\"eyebrow\">TANTRH 3D NEON SORT QUARTET</div>\n\
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Sort (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagsort/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Sort (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismsort/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Sort (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/sort/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Sort (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON PEG QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Peg (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagpeg/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Peg (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismpeg/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Peg (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/peg/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Peg (Mandrh) {}</a></p>\n\
 </section>\n",
         href("/learn/play/metro/"),
         icon("arrow-right"),
@@ -1118,6 +1120,11 @@ pub fn render_play_hub(
         icon("arrow-right"),
         icon("arrow-right"),
         href("/learn/play/sort/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/peg/"),
         icon("arrow-right"),
         icon("arrow-right"),
         icon("arrow-right"),
@@ -2350,6 +2357,29 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("beam", "Cyber Beam"),
             ],
         ),
+        "peg" => (
+            "Cyber Peg",
+            "3D 5x5 peg solitaire jump-capture puzzle with bitmask state and Cedar Jump.",
+            "Neon Peg (3D)",
+            "Clear Pegs",
+            "WASD/Arrows cursor, Space/E select or jump peg, B triggers Cedar Jump.",
+            "Pegs",
+            "Moves",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
+                ("drift", "Cyber Drift"),
+                ("vanguard", "Cyber Vanguard"),
+                ("green", "Cyber Green"),
+                ("billiards", "Cyber Cue"),
+                ("bowling", "Cyber Bowl"),
+                ("hockey", "Cyber Rink"),
+                ("sort", "Cyber Sort"),
+            ],
+        ),
         _ => (
             "Metro Rail",
             "Rain-soaked 3-lane Endless Runner with 12-bone exo-courier rig, Verlet scarf, hoverboard, and magnet.",
@@ -2467,6 +2497,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
         "lock" => ("52-tumbler-ring-step", "Rotate Coupled Tumbler Rings"),
         "beam" => ("53-mirror-reflect-dir", "Reflect Beam Off Mirror"),
         "sort" => ("54-hanoi-min-moves", "Compute Minimum Hanoi Moves"),
+        "peg" => ("55-peg-jump-valid", "Validate Peg Solitaire Jump"),
         _ => ("01-policy-tighten", "Enforce Tighten-Only Policy Merge"),
     };
     let uth_links = format!(

@@ -701,6 +701,7 @@ fn page_shell_with_meta(
         "/learn/play/lock/" => Some(52u32),
         "/learn/play/beam/" => Some(53u32),
         "/learn/play/sort/" => Some(54u32),
+        "/learn/play/peg/" => Some(55u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2230,6 +2231,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/sort/",
             "Cyber Sort — Tower of Hanoi Disk Sort Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/peg/",
+            "Cyber Peg — Bitmask Peg Solitaire Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4723,6 +4728,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Sort (Flagship Neon Sort)",
         "Tier-2 WebGL2 PBR 3D 3-pillar Tower of Hanoi disk sort puzzle with optimal cycle hint and Cedar Lift.",
         &render_flagship_page("sort", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/peg/",
+        "Cyber Peg (Flagship Neon Peg)",
+        "Tier-2 WebGL2 PBR 3D 5x5 peg solitaire jump-capture puzzle with bitmask state and Cedar Jump.",
+        &render_flagship_page("peg", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
