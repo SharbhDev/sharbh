@@ -1453,6 +1453,17 @@ pub trait ComputerControl: Send + Sync {
   `srx-web` exposes `GET /api/v1/daemon/host-discovery/usage`, Operator-only `POST /api/v1/daemon/host-discovery/usage/rescan`, and a zero-JS SSR section with Operator-only `/workspace/daemon/host-discovery/usage/rescan`; `DaemonSnapshot::for_kiosk()` strips `host_usage_rollup`.
   Apple (`SrxMobileKit`, `SrxMobileUI`) and Android (`GatewayClient.kt`, `SharbhApp.kt`) bind the relay routes with `!tvKiosk` guards inside `QuotaScreen` and leave `srx_mobile.h` unchanged.
 
+### 6.16 Track A and Track B `VER-SURF` Suite Ownership
+
+Track A (`sharbh`, `crates/srx-drive`) owns all desktop ADE `VER-SURF` verification suites. The `ver-surf-gates` job in `.github/workflows/ci.yml` runs `srx-drive ver-surf-gate`. That command executes `VER-SURF-13`, `VER-SURF-24`, `VER-SURF-26` through `VER-SURF-36`, and `VER-SURF-69` through `VER-SURF-78` (`23` checks total). It writes `target/ver-surf-gate-report.json` (`sharbh.ver-surf-gate/v1`), uploads the artifact on every run, and fails CI if any check fails.
+
+Track B (`prangri/.srx/gates.yaml`) retains only toolkit and renderer micro-gates. It does not own desktop ADE integration suites.
+
+| Track | Repository and Manifest | Owned Verification IDs | Scope |
+| :--- | :--- | :--- | :--- |
+| Track A | `sharbh` (`crates/srx-drive`, `.github/workflows/ci.yml`) | `VER-SURF-13`, `VER-SURF-24`, `VER-SURF-26`..=`36`, `VER-SURF-69`..=`78` | Desktop ADE integration suites, such as `ui-state.v1.json` atomic persistence (`VER-SURF-29`) and IME/Vim/ZWJ flows (`VER-SURF-36`). |
+| Track B | `prangri` (`prangri/.srx/gates.yaml`) | `VER-SURF-06-widgets-a11y-palette-tv`, `VER-SURF-29-ui-state`, `VER-SURF-36-text-offsets`, `VER-SURF-50-tv-scc`, `VER-SURF-66-pixeldiff-pyramid`, `VER-SURF-66-swatch-sheets`, `VER-SURF-67-web-csp-isolation`, `VER-SURF-68-component-catalog-showcase` | Pure toolkit and renderer micro-gates (`pn-shell` codecs, UTF-8/UTF-16 offsets, spanning grids, pixeldiff, swatches, CSP, and widget catalog). |
+
 ---
 
 ## Research Evidence Base

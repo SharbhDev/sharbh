@@ -954,6 +954,57 @@ pub struct VerSurf78Report {
     pub passed: bool,
 }
 
+/// Schema version for the CI release-gate report emitted by `srx-drive ver-surf-gate`.
+pub const VER_SURF_RELEASE_GATE_SCHEMA_VERSION: &str = "sharbh.ver-surf-gate/v1";
+
+/// Canonical Track A desktop ADE `VER-SURF` IDs executed by `srx-drive ver-surf-gate` (`#1512`).
+pub const VER_SURF_RELEASE_GATE_IDS: &[&str] = &[
+    "VER-SURF-13",
+    "VER-SURF-24",
+    "VER-SURF-26",
+    "VER-SURF-27",
+    "VER-SURF-28",
+    "VER-SURF-29",
+    "VER-SURF-30",
+    "VER-SURF-31",
+    "VER-SURF-32",
+    "VER-SURF-33",
+    "VER-SURF-34",
+    "VER-SURF-35",
+    "VER-SURF-36",
+    "VER-SURF-69",
+    "VER-SURF-70",
+    "VER-SURF-71",
+    "VER-SURF-72",
+    "VER-SURF-73",
+    "VER-SURF-74",
+    "VER-SURF-75",
+    "VER-SURF-76",
+    "VER-SURF-77",
+    "VER-SURF-78",
+];
+
+/// Single suite record inside [`VerSurfGateReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurfGateEntry {
+    pub id: String,
+    pub owner_repo: String,
+    pub passed: bool,
+    pub elapsed_ms: u64,
+    pub summary: String,
+}
+
+/// Aggregated JSON report emitted by `srx-drive ver-surf-gate` for CI artifacts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurfGateReport {
+    pub schema_version: String,
+    pub total_count: usize,
+    pub passed_count: usize,
+    pub failed_ids: Vec<String>,
+    pub all_passed: bool,
+    pub entries: Vec<VerSurfGateEntry>,
+}
+
 /// Result of `VER-SURF-79` (Wave 3 single-authority resting shell, `SHELL_DRAWER_V1`, layout v2, and split CSP).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerSurf79Report {
@@ -9270,6 +9321,170 @@ foreground = "#333333"
             ver_surf_105,
             ver_surf_106,
             all_passed,
+        })
+    }
+
+    /// Runs the 23 Track A desktop ADE `VER-SURF` release-gate suites (`#1512`).
+    ///
+    /// When `bin_dir` is `Some`, `VER-SURF-71` executes strictly against real OS processes
+    /// under `bin_dir` (`run_ver_surf_71_strict`). Individual suite errors are recorded as
+    /// failed entries so the returned report always covers all 23 IDs.
+    pub fn run_ver_surf_release_gate(
+        &self,
+        bin_dir: Option<&Path>,
+        runs: u32,
+        budget_ms: u64,
+    ) -> Result<VerSurfGateReport, DriveError> {
+        if runs == 0 || runs > 25 {
+            return Err(DriveError::Surface(format!(
+                "ver-surf-gate runs must be in 1..=25, got {runs}"
+            )));
+        }
+        if budget_ms == 0 || budget_ms > 60_000 {
+            return Err(DriveError::Surface(format!(
+                "ver-surf-gate budget_ms must be in 1..=60000, got {budget_ms}"
+            )));
+        }
+
+        fn record<T, F>(id: &str, f: F) -> VerSurfGateEntry
+        where
+            T: Serialize,
+            F: FnOnce() -> Result<(bool, T), DriveError>,
+        {
+            let start = Instant::now();
+            let (passed, summary) = match f() {
+                Ok((ok, payload)) => {
+                    let json = serde_json::to_string(&payload)
+                        .unwrap_or_else(|e| format!("serialize error: {e}"));
+                    (ok, json)
+                }
+                Err(err) => (false, format!("error: {err}")),
+            };
+            let elapsed_ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            VerSurfGateEntry {
+                id: id.to_owned(),
+                owner_repo: "sharbh".to_owned(),
+                passed,
+                elapsed_ms,
+                summary,
+            }
+        }
+
+        let entries = vec![
+            record("VER-SURF-13", || {
+                let r = self.run_ver_surf_13()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-24", || {
+                let r = self.run_ver_surf_24()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-26", || {
+                let r = self.run_ver_surf_26()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-27", || {
+                let r = self.run_ver_surf_27()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-28", || {
+                let r = self.run_ver_surf_28()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-29", || {
+                let r = self.run_ver_surf_29()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-30", || {
+                let r = self.run_ver_surf_30()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-31", || {
+                let r = self.run_ver_surf_31()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-32", || {
+                let r = self.run_ver_surf_32()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-33", || {
+                let r = self.run_ver_surf_33()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-34", || {
+                let r = self.run_ver_surf_34()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-35", || {
+                let r = self.run_ver_surf_35()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-36", || {
+                let r = self.run_ver_surf_36()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-69", || {
+                let r = self.run_ver_surf_69()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-70", || {
+                let r = self.run_ver_surf_70()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-71", || {
+                let r = if bin_dir.is_some() {
+                    self.run_ver_surf_71_strict(bin_dir, runs, budget_ms)?
+                } else {
+                    self.run_ver_surf_71()?
+                };
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-72", || {
+                let r = self.run_ver_surf_72()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-73", || {
+                let r = self.run_ver_surf_73()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-74", || {
+                let r = self.run_ver_surf_74()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-75", || {
+                let r = self.run_ver_surf_75()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-76", || {
+                let r = self.run_ver_surf_76()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-77", || {
+                let r = self.run_ver_surf_77()?;
+                Ok((r.passed, r))
+            }),
+            record("VER-SURF-78", || {
+                let r = self.run_ver_surf_78()?;
+                Ok((r.passed, r))
+            }),
+        ];
+
+        let total_count = entries.len();
+        let passed_count = entries.iter().filter(|e| e.passed).count();
+        let failed_ids: Vec<String> = entries
+            .iter()
+            .filter(|e| !e.passed)
+            .map(|e| e.id.clone())
+            .collect();
+        let all_passed = failed_ids.is_empty() && total_count == VER_SURF_RELEASE_GATE_IDS.len();
+
+        Ok(VerSurfGateReport {
+            schema_version: VER_SURF_RELEASE_GATE_SCHEMA_VERSION.to_owned(),
+            total_count,
+            passed_count,
+            failed_ids,
+            all_passed,
+            entries,
         })
     }
 }

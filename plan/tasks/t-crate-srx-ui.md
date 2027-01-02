@@ -23,9 +23,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [surface workloads](../../crates/srx-drive/src/workloads.rs) and [icon manifest](../../crates/srx-icons/Cargo.toml) give partial evidence. `srx-drive cold-start` and the `cold-start` job in [ci.yml](../../.github/workflows/ci.yml) enforce the `< 100 ms` OS process budget (`VER-SURF-71`). Closed gap: [#1556](https://github.com/Tantrh/sharbh/issues/1556).
+The [surface workloads](../../crates/srx-drive/src/workloads.rs) and [icon manifest](../../crates/srx-icons/Cargo.toml) give partial evidence. `srx-drive cold-start` and the `cold-start` job in [ci.yml](../../.github/workflows/ci.yml) enforce the `< 100 ms` OS process budget (`VER-SURF-71`). `srx-drive ver-surf-gate` and the `ver-surf-gates` job in [ci.yml](../../.github/workflows/ci.yml) execute all `23` Track A desktop ADE suites (`VER-SURF-13`, `24`, `26`–`36`, `69`–`78`) and upload `ver-surf-gate-report.json`. Closed gaps: [#1512](https://github.com/Tantrh/sharbh/issues/1512), [#1556](https://github.com/Tantrh/sharbh/issues/1556).
 
-Open gaps: [#1498](https://github.com/Tantrh/sharbh/issues/1498), [#1503](https://github.com/Tantrh/sharbh/issues/1503), [#1504](https://github.com/Tantrh/sharbh/issues/1504), [#1506](https://github.com/Tantrh/sharbh/issues/1506), [#1507](https://github.com/Tantrh/sharbh/issues/1507), [#1508](https://github.com/Tantrh/sharbh/issues/1508), [#1512](https://github.com/Tantrh/sharbh/issues/1512), [#1559](https://github.com/Tantrh/sharbh/issues/1559).
+Open gaps: [#1498](https://github.com/Tantrh/sharbh/issues/1498), [#1503](https://github.com/Tantrh/sharbh/issues/1503), [#1504](https://github.com/Tantrh/sharbh/issues/1504), [#1506](https://github.com/Tantrh/sharbh/issues/1506), [#1507](https://github.com/Tantrh/sharbh/issues/1507), [#1508](https://github.com/Tantrh/sharbh/issues/1508), [#1559](https://github.com/Tantrh/sharbh/issues/1559).
 
 ## Scope
 

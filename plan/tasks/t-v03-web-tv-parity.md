@@ -23,9 +23,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [web bundle tests](../../crates/srx-web/tests/w5_bundle.rs) and [TV focus tests](../../crates/srx-kit/tests/tv_focus_profile.rs) cover parts of the scope. They do not establish the full WebGPU and authenticated TV path.
+The [web bundle tests](../../crates/srx-web/tests/w5_bundle.rs) and [TV focus tests](../../crates/srx-kit/tests/tv_focus_profile.rs) cover parts of the scope. The `ver-surf-gates` job in [ci.yml](../../.github/workflows/ci.yml) runs `srx-drive ver-surf-gate` across all `23` Track A `VER-SURF` suites. The full WebGPU and authenticated TV paths remain open.
 
-Open gap: [#1512](https://github.com/Tantrh/sharbh/issues/1512).
+Closed gap: [#1512](https://github.com/Tantrh/sharbh/issues/1512).
 
 ## Scope
 

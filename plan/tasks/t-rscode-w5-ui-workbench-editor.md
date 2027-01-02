@@ -22,9 +22,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [IDE models](../../crates/srx-ui/src/ide.rs) do not establish live LSP overlays or full desktop controls. Surface results remain open.
+The [IDE models](../../crates/srx-ui/src/ide.rs) do not establish live LSP overlays or full desktop controls. Surface results remain open. The `ver-surf-gates` job in [ci.yml](../../.github/workflows/ci.yml) runs `srx-drive ver-surf-gate` across all `23` Track A `VER-SURF` suites. Closed gap: [#1512](https://github.com/Tantrh/sharbh/issues/1512).
 
-Open gaps: [#1503](https://github.com/Tantrh/sharbh/issues/1503), [#1512](https://github.com/Tantrh/sharbh/issues/1512), [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535), [#1541](https://github.com/Tantrh/sharbh/issues/1541).
+Open gaps: [#1503](https://github.com/Tantrh/sharbh/issues/1503), [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535), [#1541](https://github.com/Tantrh/sharbh/issues/1541).
 
 ## Scope
 

@@ -2120,3 +2120,136 @@ fn workbench_four_theme_contact_sheet_contrast_and_cvd_audit() {
         hc.fg_on_canvas_contrast
     );
 }
+
+#[test]
+fn ver_surf_release_gate_covers_all_23_ids_and_passes() {
+    use srx_drive::{
+        DEFAULT_COLD_START_RUNS, SUBLIME_COLD_START_BUDGET_MS, VER_SURF_RELEASE_GATE_IDS,
+        VER_SURF_RELEASE_GATE_SCHEMA_VERSION,
+    };
+
+    let expected: [&str; 23] = [
+        "VER-SURF-13",
+        "VER-SURF-24",
+        "VER-SURF-26",
+        "VER-SURF-27",
+        "VER-SURF-28",
+        "VER-SURF-29",
+        "VER-SURF-30",
+        "VER-SURF-31",
+        "VER-SURF-32",
+        "VER-SURF-33",
+        "VER-SURF-34",
+        "VER-SURF-35",
+        "VER-SURF-36",
+        "VER-SURF-69",
+        "VER-SURF-70",
+        "VER-SURF-71",
+        "VER-SURF-72",
+        "VER-SURF-73",
+        "VER-SURF-74",
+        "VER-SURF-75",
+        "VER-SURF-76",
+        "VER-SURF-77",
+        "VER-SURF-78",
+    ];
+    assert_eq!(VER_SURF_RELEASE_GATE_IDS.len(), 23);
+    assert_eq!(VER_SURF_RELEASE_GATE_IDS, &expected[..]);
+
+    let runner = DriveRunner::new();
+    let report = runner
+        .run_ver_surf_release_gate(None, DEFAULT_COLD_START_RUNS, SUBLIME_COLD_START_BUDGET_MS)
+        .unwrap_or_else(|e| panic!("release gate: {e}"));
+    assert_eq!(report.schema_version, VER_SURF_RELEASE_GATE_SCHEMA_VERSION);
+    assert_eq!(report.total_count, 23);
+    assert_eq!(report.passed_count, 23, "failed: {:?}", report.failed_ids);
+    assert!(report.failed_ids.is_empty());
+    assert!(report.all_passed);
+    assert_eq!(report.entries.len(), 23);
+    for (entry, expected_id) in report.entries.iter().zip(expected.iter()) {
+        assert_eq!(entry.id, *expected_id);
+        assert_eq!(entry.owner_repo, "sharbh");
+        assert!(entry.passed, "{} failed: {}", entry.id, entry.summary);
+    }
+
+    let empty_dir = std::env::temp_dir().join(format!(
+        "srx-w71-empty-bin-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    std::fs::create_dir_all(&empty_dir).unwrap_or_else(|e| panic!("mkdir empty: {e}"));
+    let fail_report = runner
+        .run_ver_surf_release_gate(
+            Some(&empty_dir),
+            DEFAULT_COLD_START_RUNS,
+            SUBLIME_COLD_START_BUDGET_MS,
+        )
+        .unwrap_or_else(|e| panic!("release gate fail case: {e}"));
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    assert_eq!(fail_report.total_count, 23);
+    assert_eq!(fail_report.passed_count, 22);
+    assert_eq!(fail_report.failed_ids, vec!["VER-SURF-71".to_owned()]);
+    assert!(!fail_report.all_passed);
+}
+
+#[test]
+fn ver_surf_gate_cli_writes_json_report_and_fails_on_missing_binaries() {
+    use srx_drive::{VER_SURF_RELEASE_GATE_SCHEMA_VERSION, VerSurfGateReport};
+    use std::process::Command;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!("srx-w71-cli-{}-{nonce}", std::process::id()));
+    let empty_dir = base.join("empty-bin");
+    let pass_out = base.join("pass.json");
+    let fail_out = base.join("fail.json");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&empty_dir).unwrap_or_else(|e| panic!("mkdir empty: {e}"));
+
+    let bin = env!("CARGO_BIN_EXE_srx-drive");
+    let pass_status = Command::new(bin)
+        .args(["ver-surf-gate", "--output"])
+        .arg(&pass_out)
+        .arg("--json")
+        .output()
+        .unwrap_or_else(|e| panic!("run srx-drive pass: {e}"));
+    assert!(
+        pass_status.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&pass_status.stderr)
+    );
+    let pass_raw = std::fs::read_to_string(&pass_out).unwrap_or_else(|e| panic!("read pass: {e}"));
+    let pass_report: VerSurfGateReport =
+        serde_json::from_str(&pass_raw).unwrap_or_else(|e| panic!("parse pass: {e}"));
+    assert_eq!(
+        pass_report.schema_version,
+        VER_SURF_RELEASE_GATE_SCHEMA_VERSION
+    );
+    assert_eq!(pass_report.total_count, 23);
+    assert_eq!(pass_report.passed_count, 23);
+    assert!(pass_report.all_passed);
+
+    let fail_status = Command::new(bin)
+        .args(["ver-surf-gate", "--bin-dir"])
+        .arg(&empty_dir)
+        .arg("--output")
+        .arg(&fail_out)
+        .arg("--json")
+        .output()
+        .unwrap_or_else(|e| panic!("run srx-drive fail: {e}"));
+    assert!(!fail_status.status.success());
+    let fail_raw = std::fs::read_to_string(&fail_out).unwrap_or_else(|e| panic!("read fail: {e}"));
+    let fail_report: VerSurfGateReport =
+        serde_json::from_str(&fail_raw).unwrap_or_else(|e| panic!("parse fail: {e}"));
+    assert_eq!(fail_report.total_count, 23);
+    assert_eq!(fail_report.passed_count, 22);
+    assert_eq!(fail_report.failed_ids, vec!["VER-SURF-71".to_owned()]);
+    assert!(!fail_report.all_passed);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

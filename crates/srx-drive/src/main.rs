@@ -85,9 +85,12 @@ fn print_help() {
     println!("  srx-drive bench [--frames <N>]");
     println!("  srx-drive def005 [--json] [--hardware-tier <low|mid|high|ci-software>] [--4k]");
     println!("  srx-drive cold-start [--bin-dir <path>] [--runs <N>] [--budget-ms <MS>] [--json]");
+    println!(
+        "  srx-drive ver-surf-gate [--bin-dir <path>] [--runs <N>] [--budget-ms <MS>] [--output <path>] [--json]"
+    );
     println!("  srx-drive ver-plug-01 [--json]");
     println!(
-        "  srx-drive workloads [--workload w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-71|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all] [--json]"
+        "  srx-drive workloads [--workload w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-69|ver-surf-70|ver-surf-71|ver-surf-72|ver-surf-73|ver-surf-74|ver-surf-75|ver-surf-76|ver-surf-77|ver-surf-78|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all] [--json]"
     );
     println!(
         "  srx-drive send --sock <path> <ping|render|morph|swatches|bench|workloads|telemetry>"
@@ -248,6 +251,7 @@ fn run() -> Result<(), String> {
                 Err("cold-start budget exceeded or binary exited non-zero".to_owned())
             }
         }
+        "ver-surf-gate" => run_ver_surf_gate_cli(&runner, &args[1..]),
         "workloads" => {
             let mut target = "all";
             let mut json = false;
@@ -2099,6 +2103,45 @@ fn run() -> Result<(), String> {
                         Err("workload ver-surf-64 failed".to_owned())
                     }
                 }
+                "ver-surf-69" => {
+                    let r = runner.run_ver_surf_69().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-69: capped={} top_hit={} elapsed_ms={} budget_ok={} passed={}",
+                            r.hit_count_capped,
+                            r.top_hit_matched,
+                            r.elapsed_ms,
+                            r.within_150ms_budget,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-69 failed".to_owned())
+                    }
+                }
+                "ver-surf-70" => {
+                    let r = runner.run_ver_surf_70().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-70: opened_120_mib={} lru_8_mib={} trunc_detected={} passed={}",
+                            r.opened_120_mib,
+                            r.lru_bounded_8_mib,
+                            r.external_truncation_detected,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-70 failed".to_owned())
+                    }
+                }
                 "ver-surf-71" => {
                     let r = runner.run_ver_surf_71().map_err(|e| e.to_string())?;
                     if json {
@@ -2118,6 +2161,148 @@ fn run() -> Result<(), String> {
                         Ok(())
                     } else {
                         Err("workload ver-surf-71 failed".to_owned())
+                    }
+                }
+                "ver-surf-72" => {
+                    let r = runner.run_ver_surf_72().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-72: dirty_recovered={} secret_omitted={} passed={}",
+                            r.dirty_recovered, r.secret_omitted, r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-72 failed".to_owned())
+                    }
+                }
+                "ver-surf-73" => {
+                    let r = runner.run_ver_surf_73().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-73: oversized={} deep_json={} project={} safety={} macro={} xxe={} scheme={} bundle={} passed={}",
+                            r.oversized_rejected,
+                            r.deep_json_rejected,
+                            r.project_guards_ok,
+                            r.safety_chords_blocked,
+                            r.macro_bounded_ok,
+                            r.snippet_xxe_rejected,
+                            r.color_scheme_guards_ok,
+                            r.bundle_disk_guards_ok,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-73 failed".to_owned())
+                    }
+                }
+                "ver-surf-74" => {
+                    let r = runner.run_ver_surf_74().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-74: opcodes={} pipe_drop={} zero_slots={} passed={}",
+                            r.opcodes_and_handle_ok,
+                            r.pipe_drop_woke_in_budget,
+                            r.zero_rpc_slots_held,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-74 failed".to_owned())
+                    }
+                }
+                "ver-surf-75" => {
+                    let r = runner.run_ver_surf_75().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-75: valid_editmsg={} spoof_gitdir={} hooks_path={} fifo={} passed={}",
+                            r.valid_commit_editmsg_accepted,
+                            r.spoofed_gitdir_rejected,
+                            r.hooks_path_rejected,
+                            r.non_regular_fifo_rejected,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-75 failed".to_owned())
+                    }
+                }
+                "ver-surf-76" => {
+                    let r = runner.run_ver_surf_76().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-76: split={} pager_2mib={} kkp={} tab={} esc_50ms={} rss={} passed={}",
+                            r.split_threshold_ok,
+                            r.pager_lru_2_mib_ok,
+                            r.kkp_attach_ok,
+                            r.tab_isolated_ok,
+                            r.esc_timeout_50ms_ok,
+                            r.rss_under_30_mib_or_unmeasured,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-76 failed".to_owned())
+                    }
+                }
+                "ver-surf-77" => {
+                    let r = runner.run_ver_surf_77().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-77: csp={} zero_storage={} island={} gzip={} wasm_abi={} passed={}",
+                            r.csp_split_ok,
+                            r.zero_storage_tokens_ok,
+                            r.island_edit_undo_ok,
+                            r.gzip_budgets_ok,
+                            r.wasm_abi_ok,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-77 failed".to_owned())
+                    }
+                }
+                "ver-surf-78" => {
+                    let r = runner.run_ver_surf_78().map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+                    } else {
+                        println!(
+                            "srx-drive ver-surf-78: eight_syms={} abi_ver={} frames={} draft_too_large={} passed={}",
+                            r.eight_symbols_only_ok,
+                            r.abi_version_ok,
+                            r.editor_frames_ok,
+                            r.draft_too_large_ok,
+                            r.passed
+                        );
+                    }
+                    if r.passed {
+                        Ok(())
+                    } else {
+                        Err("workload ver-surf-78 failed".to_owned())
                     }
                 }
                 "ver-plug-01" => run_ver_plug_01_cli(json),
@@ -2209,7 +2394,7 @@ fn run() -> Result<(), String> {
                     }
                 }
                 other => Err(format!(
-                    "unknown workload: {other} (expected w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all)"
+                    "unknown workload: {other} (expected w1|w2|w3|w4|ver-plug-01|ver-surf-01|ver-surf-02|ver-surf-03|ver-surf-04|ver-surf-05|ver-surf-06|ver-surf-07|ver-surf-08|ver-surf-09|ver-surf-10|ver-surf-11|ver-surf-12|ver-surf-13|ver-surf-14|ver-surf-15|ver-surf-16|ver-surf-17|ver-surf-18|ver-surf-19|ver-surf-20|ver-surf-21|ver-surf-22|ver-surf-23|ver-surf-24|ver-surf-25|ver-surf-26|ver-surf-27|ver-surf-28|ver-surf-29|ver-surf-30|ver-surf-31|ver-surf-32|ver-surf-33|ver-surf-34|ver-surf-35|ver-surf-36|ver-surf-37|ver-surf-38|ver-surf-39|ver-surf-40|ver-surf-41|ver-surf-42|ver-surf-43|ver-surf-44|ver-surf-45|ver-surf-46|ver-surf-47|ver-surf-48|ver-surf-49|ver-surf-50|ver-surf-51|ver-surf-52|ver-surf-53|ver-surf-54|ver-surf-55|ver-surf-56|ver-surf-57|ver-surf-58|ver-surf-59|ver-surf-60|ver-surf-61|ver-surf-62|ver-surf-63|ver-surf-64|ver-surf-65|ver-surf-66|ver-surf-67|ver-surf-69|ver-surf-70|ver-surf-71|ver-surf-72|ver-surf-73|ver-surf-74|ver-surf-75|ver-surf-76|ver-surf-77|ver-surf-78|ver-surf-85|ver-surf-86|ver-surf-87|ver-surf-88|ver-surf-89|ver-surf-90|ver-surf-91|ver-surf-92|ver-surf-94|ver-surf-95|ver-surf-96|ver-surf-97|all)"
                 )),
             }
         }
@@ -2426,6 +2611,145 @@ fn run_serve(args: &[String]) -> Result<(), String> {
 #[cfg(not(unix))]
 fn run_serve(_args: &[String]) -> Result<(), String> {
     Err("srx-drive serve over UDS requires Unix".to_owned())
+}
+
+fn write_report_atomic(path: &std::path::Path, json_bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to write symlink target: {}",
+            path.display()
+        ));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid output file name: {}", path.display()))?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("open temp output {}: {e}", tmp_path.display()))?;
+        file.write_all(json_bytes)
+            .map_err(|e| format!("write temp output {}: {e}", tmp_path.display()))?;
+        file.write_all(b"\n")
+            .map_err(|e| format!("write temp newline {}: {e}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync temp output {}: {e}", tmp_path.display()))?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)
+            .map_err(|e| format!("rename temp output to {}: {e}", path.display()))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn run_ver_surf_gate_cli(runner: &DriveRunner, args: &[String]) -> Result<(), String> {
+    let mut bin_dir: Option<std::path::PathBuf> = None;
+    let mut output_path: Option<std::path::PathBuf> = None;
+    let mut runs: u32 = srx_drive::DEFAULT_COLD_START_RUNS;
+    let mut budget_ms: u64 = srx_drive::SUBLIME_COLD_START_BUDGET_MS;
+    let mut json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--bin-dir" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing value for --bin-dir".to_owned());
+                };
+                if val.is_empty() || val.chars().any(char::is_control) {
+                    return Err("invalid --bin-dir value".to_owned());
+                }
+                bin_dir = Some(std::path::PathBuf::from(val));
+                i += 1;
+            }
+            "--output" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing value for --output".to_owned());
+                };
+                if val.is_empty() || val.chars().any(char::is_control) {
+                    return Err("invalid --output value".to_owned());
+                }
+                output_path = Some(std::path::PathBuf::from(val));
+                i += 1;
+            }
+            "--runs" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing value for --runs".to_owned());
+                };
+                runs = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --runs value: {val}"))?;
+                if runs == 0 || runs > 25 {
+                    return Err(format!("--runs must be in 1..=25, got {runs}"));
+                }
+                i += 1;
+            }
+            "--budget-ms" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing value for --budget-ms".to_owned());
+                };
+                budget_ms = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --budget-ms value: {val}"))?;
+                if budget_ms == 0 || budget_ms > 60_000 {
+                    return Err(format!("--budget-ms must be in 1..=60000, got {budget_ms}"));
+                }
+                i += 1;
+            }
+            other => return Err(format!("unknown ver-surf-gate option: {other}")),
+        }
+        i += 1;
+    }
+
+    let report = runner
+        .run_ver_surf_release_gate(bin_dir.as_deref(), runs, budget_ms)
+        .map_err(|e| e.to_string())?;
+    if let Some(out) = output_path.as_deref() {
+        let pretty = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+        write_report_atomic(out, &pretty)?;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "srx-drive ver-surf-gate: passed={}/{} all_passed={} failed=[{}]",
+            report.passed_count,
+            report.total_count,
+            report.all_passed,
+            report.failed_ids.join(",")
+        );
+    }
+    if report.all_passed {
+        Ok(())
+    } else {
+        Err(format!(
+            "VER-SURF release gate failed: {}",
+            report.failed_ids.join(", ")
+        ))
+    }
 }
 
 fn run_ver_plug_01_cli(json: bool) -> Result<(), String> {

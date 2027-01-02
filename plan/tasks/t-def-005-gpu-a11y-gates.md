@@ -23,9 +23,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [deferred gate tests](../../crates/srx-drive/tests/def_005.rs) do not establish live AccessKit and three-OS GPU results.
+The [deferred gate tests](../../crates/srx-drive/tests/def_005.rs) do not establish live AccessKit and three-OS GPU results. The `ver-surf-gates` job in [ci.yml](../../.github/workflows/ci.yml) runs `srx-drive ver-surf-gate` across all `23` Track A `VER-SURF` suites. Closed gap: [#1512](https://github.com/Tantrh/sharbh/issues/1512).
 
-Open gaps: [#1504](https://github.com/Tantrh/sharbh/issues/1504), [#1507](https://github.com/Tantrh/sharbh/issues/1507), [#1508](https://github.com/Tantrh/sharbh/issues/1508), [#1512](https://github.com/Tantrh/sharbh/issues/1512).
+Open gaps: [#1504](https://github.com/Tantrh/sharbh/issues/1504), [#1507](https://github.com/Tantrh/sharbh/issues/1507), [#1508](https://github.com/Tantrh/sharbh/issues/1508).
 
 ## Scope
 
