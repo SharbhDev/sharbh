@@ -417,3 +417,22 @@ fn intent_proposal_enforces_inv4_and_inv8_on_encode_and_decode() -> Result<(), X
     );
     Ok(())
 }
+
+#[test]
+fn xr_peer_opcodes_are_disjoint_from_neighbor_ranges() {
+    use srx_proto::rpc_kind;
+
+    let xr_ops = [
+        rpc_kind::CMD_XR_SCENE_DELTA_GET,
+        rpc_kind::CMD_XR_INTENT_STAGE,
+        rpc_kind::CMD_XR_INTENT_LIST,
+    ];
+    assert_eq!(xr_ops, [0x0A30, 0x0A31, 0x0A32]);
+    assert_eq!(rpc_kind::XR_PEER_RANGE_START, 0x0A30);
+    assert_eq!(rpc_kind::XR_PEER_RANGE_END, 0x0A32);
+    for op in xr_ops {
+        assert_ne!(op, rpc_kind::VOICE_START);
+        assert_ne!(op, rpc_kind::CMD_MESH_ENABLE);
+        assert!(!(rpc_kind::HAVO_RANGE_START..=rpc_kind::ENVELOPE_RANGE_END).contains(&op));
+    }
+}

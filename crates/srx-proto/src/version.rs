@@ -752,6 +752,12 @@ pub mod rpc_kind {
     pub const CMD_COLLAB_WORKER_P2P_INFO: u16 = 0x0A1E;
     pub const CMD_COLLAB_WORKER_ADD_PEER: u16 = 0x0A1F;
     pub const VOICE_START: u16 = 0x0A20;
+    // Quarantined external spatial XR peer RPCs (`Prangri ADR-0021`, `EXT_CAP_XR_PEER_V1`, `0x0A30..=0x0A32`).
+    pub const XR_PEER_RANGE_START: u16 = 0x0A30;
+    pub const CMD_XR_SCENE_DELTA_GET: u16 = 0x0A30;
+    pub const CMD_XR_INTENT_STAGE: u16 = 0x0A31;
+    pub const CMD_XR_INTENT_LIST: u16 = 0x0A32;
+    pub const XR_PEER_RANGE_END: u16 = 0x0A32;
     // Decentralized compute and inference mesh (`design/mesh.md`, `0x0B00..=0x0B0F`).
     pub const CMD_MESH_ENABLE: u16 = 0x0B00;
     pub const CMD_MESH_DISABLE: u16 = 0x0B01;

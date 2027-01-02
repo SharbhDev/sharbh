@@ -57,6 +57,7 @@ pub mod twin;
 pub mod vault;
 pub mod viewport;
 pub mod workflow_parity;
+pub mod xr;
 
 pub use pty_mgr::pty_utf8_carry_flushes_total;
 pub use srx_proto::{CMD_SESSION_READ_V2, SessionReadV2Req, SessionReadV2Resp};
@@ -1423,6 +1424,8 @@ pub struct DaemonRuntime {
     pub(crate) viewport_sessions: Mutex<viewport::ViewportSessionRegistry>,
     pub(crate) frontier_state: Mutex<frontier::FrontierState>,
     pub(crate) chat_workers: Arc<sup::ChatWorkerRegistry>,
+    pub(crate) xr_scene_epoch: AtomicU64,
+    pub(crate) xr_staged_proposals: Mutex<VecDeque<srx_proto::XrIntentProposalV1>>,
     pub(crate) worker_pool: Mutex<sup::LazyWorkerPool>,
     pub(crate) client_telemetry: Mutex<BTreeMap<String, srx_proto::ClientTelemetryPush>>,
     pub(crate) eval_campaigns: Mutex<BTreeMap<[u8; 16], [u8; 16]>>,
@@ -2123,6 +2126,8 @@ impl DaemonRuntime {
             viewport_sessions: Mutex::new(viewport::ViewportSessionRegistry::new()),
             frontier_state: Mutex::new(frontier_state),
             chat_workers: Arc::new(sup::ChatWorkerRegistry::new()),
+            xr_scene_epoch: AtomicU64::new(0),
+            xr_staged_proposals: Mutex::new(VecDeque::new()),
             worker_pool: Mutex::new(sup::LazyWorkerPool::default_v010()),
             client_telemetry: Mutex::new(BTreeMap::new()),
             eval_campaigns: Mutex::new(BTreeMap::new()),
@@ -2946,6 +2951,7 @@ impl DaemonRuntime {
         srx_proto::EXT_CAP_DELEGATED_POLICY_V1,
         srx_proto::EXT_CAP_A2A_CONTRACT_V1,
         srx_proto::EXT_CAP_EVOLUTION_V1,
+        srx_proto::EXT_CAP_XR_PEER_V1,
     ];
 
     /// Capability bits currently implemented by `srxd`.
@@ -6385,6 +6391,21 @@ impl DaemonRuntime {
                 evolution::require_evolution_cap(negotiated_ext_caps)?;
                 let req: srx_proto::EvolutionFreezeReqV1 = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_evolution_freeze(plane, "operator", &req)?)
+            }
+            rpc_kind::CMD_XR_SCENE_DELTA_GET => {
+                xr::require_xr_peer_cap(negotiated_ext_caps)?;
+                let req: srx_proto::XrSceneDeltaGetReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_xr_scene_delta_get(plane, &req)?)
+            }
+            rpc_kind::CMD_XR_INTENT_STAGE => {
+                xr::require_xr_peer_cap(negotiated_ext_caps)?;
+                let req: srx_proto::XrIntentStageReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_xr_intent_stage(plane, &req)?)
+            }
+            rpc_kind::CMD_XR_INTENT_LIST => {
+                xr::require_xr_peer_cap(negotiated_ext_caps)?;
+                let _req: srx_proto::XrIntentListReqV1 = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_xr_intent_list(plane)?)
             }
             rpc_kind::CMD_HAVO_SUMMARY_GET => {
                 let req: srx_proto::HavoSummaryReq = decode_json(&env.body_bytes)?;

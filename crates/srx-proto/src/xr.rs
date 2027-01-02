@@ -11,6 +11,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::str;
+use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use thiserror::Error;
 
@@ -590,4 +591,61 @@ impl XrIntentProposalV1 {
             prompt,
         })
     }
+}
+
+/// Request payload for `CMD_XR_SCENE_DELTA_GET` (`0x0A30`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrSceneDeltaGetReqV1 {
+    pub fidelity_tier: u8,
+    pub sealed_safety: bool,
+}
+
+/// Response payload for `CMD_XR_SCENE_DELTA_GET` (`0x0A30`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrSceneDeltaGetRespV1 {
+    pub epoch: u64,
+    pub pnxr_frame: Vec<u8>,
+}
+
+/// Request payload for `CMD_XR_INTENT_STAGE` (`0x0A31`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrIntentStageReqV1 {
+    pub pnxr_frame: Vec<u8>,
+}
+
+/// Response payload for `CMD_XR_INTENT_STAGE` (`0x0A31`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrIntentStageRespV1 {
+    pub proposal_id: u64,
+    pub target_node_id: u32,
+    pub staged_prompt: String,
+    pub lane: String,
+    pub executed: bool,
+    pub biometric_step_up_required: bool,
+}
+
+/// Summary of one staged `xr_peer_v1` proposal queued on `Lane::Review`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrStagedProposalSummaryV1 {
+    pub proposal_id: u64,
+    pub target_node_id: u32,
+    pub prompt: String,
+    pub biometric_step_up_required: bool,
+}
+
+/// Request payload for `CMD_XR_INTENT_LIST` (`0x0A32`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrIntentListReqV1 {}
+
+/// Response payload for `CMD_XR_INTENT_LIST` (`0x0A32`, `EXT_CAP_XR_PEER_V1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrIntentListRespV1 {
+    pub proposals: Vec<XrStagedProposalSummaryV1>,
 }
