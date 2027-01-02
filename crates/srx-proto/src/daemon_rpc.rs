@@ -99,6 +99,8 @@ pub const CMD_THREAD_CHECKPOINT_CREATE: u16 = 0x00A6;
 pub const CMD_THREAD_CHECKPOINT_LIST: u16 = 0x00A7;
 pub const CMD_THREAD_CHECKPOINT_REVERT: u16 = 0x00A8;
 pub const CMD_THREAD_ARCHIVE: u16 = 0x00A9;
+pub const CMD_THREAD_SETTLE: u16 = 0x00AA;
+pub const CMD_THREAD_UNSETTLE: u16 = 0x00AB;
 
 // Stateless editor open broker and protected-save audit opcodes (0x00B0..=0x00B2).
 pub const CMD_EDITOR_OPEN: u16 = 0x00B0;
@@ -3277,6 +3279,20 @@ pub struct ThreadCheckpointRevertResp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadArchiveReq {
+    pub thread_id: String,
+}
+
+/// Request payload for `CMD_THREAD_SETTLE` (`0x00AA`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadSettleReq {
+    pub thread_id: String,
+}
+
+/// Request payload for `CMD_THREAD_UNSETTLE` (`0x00AB`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadUnsettleReq {
     pub thread_id: String,
 }
 

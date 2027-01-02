@@ -10,12 +10,13 @@ use srx_proto::{
     CMD_PAIR_CREATE, CMD_PAIR_LIST, CMD_PING, CMD_RELAY_STATUS, CMD_SESSION_LIST,
     CMD_THREAD_ARCHIVE, CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST,
     CMD_THREAD_CHECKPOINT_REVERT, CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST,
-    CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY,
-    CMD_WORKTREE_LIST, LiveSessionInfo, PairCreateReq, PairedDeviceRecord, RelayStatusResp,
-    SocketPlane, ThreadArchiveReq, ThreadCheckpointCreateReq, ThreadCheckpointListReq,
-    ThreadCheckpointRecord, ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq,
-    ThreadEnvMode, ThreadHandoffReq, ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq,
-    ThreadQueueMode, ThreadQueuePushReq, ThreadRecord, ThreadStatus, ThreadSwitchModelReq,
+    CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SETTLE, CMD_THREAD_SWITCH_MODEL,
+    CMD_THREAD_UNSETTLE, CMD_USAGE_SUMMARY, CMD_WORKTREE_LIST, LiveSessionInfo, PairCreateReq,
+    PairedDeviceRecord, RelayStatusResp, SocketPlane, ThreadArchiveReq, ThreadCheckpointCreateReq,
+    ThreadCheckpointListReq, ThreadCheckpointRecord, ThreadCheckpointRevertReq,
+    ThreadCheckpointRevertResp, ThreadCreateReq, ThreadEnvMode, ThreadHandoffReq,
+    ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueueMode, ThreadQueuePushReq,
+    ThreadRecord, ThreadSettleReq, ThreadStatus, ThreadSwitchModelReq, ThreadUnsettleReq,
     UsageSummaryResp, WorktreeRecord,
 };
 use std::net::IpAddr;
@@ -475,6 +476,23 @@ pub enum ThreadAction {
         /// Override the fail-closed guard that blocks file rollback when another active thread shares the checkout.
         #[arg(long)]
         allow_shared_checkout: bool,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Settle a thread while keeping it searchable.
+    Settle {
+        id: String,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reopen a settled thread back to active.
+    #[command(alias = "reopen")]
+    Unsettle {
+        id: String,
         #[arg(long)]
         state_dir: Option<PathBuf>,
         #[arg(long)]
@@ -1220,6 +1238,34 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
                 ),
             )
         }
+        ThreadAction::Settle {
+            id,
+            state_dir,
+            json,
+        } => {
+            let dir = resolve_checked_state_dir(state_dir)?;
+            let rec: ThreadRecord = rpc_call(
+                &dir,
+                SocketPlane::Client,
+                CMD_THREAD_SETTLE,
+                &ThreadSettleReq { thread_id: id },
+            )?;
+            emit(&rec, json, &format!("settled thread {}", rec.id))
+        }
+        ThreadAction::Unsettle {
+            id,
+            state_dir,
+            json,
+        } => {
+            let dir = resolve_checked_state_dir(state_dir)?;
+            let rec: ThreadRecord = rpc_call(
+                &dir,
+                SocketPlane::Client,
+                CMD_THREAD_UNSETTLE,
+                &ThreadUnsettleReq { thread_id: id },
+            )?;
+            emit(&rec, json, &format!("unsettled thread {}", rec.id))
+        }
         ThreadAction::Archive {
             id,
             state_dir,
@@ -1760,11 +1806,43 @@ mod tests {
         ];
         assert!(check_shared_checkout_conflict(&archived_peer, "t1").is_ok());
 
+        let settled_peer = [
+            mk("t1", ThreadStatus::Active, None),
+            mk("t2", ThreadStatus::Settled, None),
+        ];
+        assert!(check_shared_checkout_conflict(&settled_peer, "t1").is_ok());
+
         let isolated_peer = [
             mk("t1", ThreadStatus::Active, Some("wt-1")),
             mk("t2", ThreadStatus::Active, Some("wt-2")),
         ];
         assert!(check_shared_checkout_conflict(&isolated_peer, "t1").is_ok());
+    }
+
+    #[test]
+    fn thread_action_parses_settle_unsettle_and_reopen_alias() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            action: ThreadAction,
+        }
+
+        let s = Wrapper::try_parse_from(["srx-test", "settle", "thr-1", "--json"])
+            .unwrap_or_else(|e| panic!("settle parse: {e}"));
+        assert!(
+            matches!(s.action, ThreadAction::Settle { ref id, json: true, .. } if id == "thr-1")
+        );
+
+        let u = Wrapper::try_parse_from(["srx-test", "unsettle", "thr-1"])
+            .unwrap_or_else(|e| panic!("unsettle parse: {e}"));
+        assert!(
+            matches!(u.action, ThreadAction::Unsettle { ref id, json: false, .. } if id == "thr-1")
+        );
+
+        let r = Wrapper::try_parse_from(["srx-test", "reopen", "thr-2"])
+            .unwrap_or_else(|e| panic!("reopen alias parse: {e}"));
+        assert!(matches!(r.action, ThreadAction::Unsettle { ref id, .. } if id == "thr-2"));
     }
 }
 

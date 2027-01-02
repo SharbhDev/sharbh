@@ -1092,7 +1092,9 @@ mod unix_gateway_tests {
                             }
                             srx_proto::CMD_THREAD_CREATE
                             | srx_proto::CMD_THREAD_SWITCH_MODEL
-                            | srx_proto::CMD_THREAD_ARCHIVE => {
+                            | srx_proto::CMD_THREAD_ARCHIVE
+                            | srx_proto::CMD_THREAD_SETTLE
+                            | srx_proto::CMD_THREAD_UNSETTLE => {
                                 br#"{"id":"thr-1","title":"Demo","provider":"codex","model":"default","env_mode":"worktree","worktree_id":"wt-1","session_id":null,"status":"Active","turn_count":0,"queued_count":0,"created_ns":1,"updated_ns":2}"#.to_vec()
                             }
                             srx_proto::CMD_THREAD_QUEUE_PUSH => {
@@ -1208,6 +1210,12 @@ mod unix_gateway_tests {
             (
                 "POST",
                 "/api/v1/threads/archive",
+                r#"{"thread_id":"thr-1"}"#,
+            ),
+            ("POST", "/api/v1/threads/settle", r#"{"thread_id":"thr-1"}"#),
+            (
+                "POST",
+                "/api/v1/threads/unsettle",
                 r#"{"thread_id":"thr-1"}"#,
             ),
             (

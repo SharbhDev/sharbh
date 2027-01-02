@@ -11,12 +11,12 @@ use srx_proto::{
     ThreadArchiveReq, ThreadCheckpointCreateReq, ThreadCheckpointListReq, ThreadCheckpointRecord,
     ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq, ThreadEnvMode,
     ThreadHandoffReq, ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueueMode,
-    ThreadQueuePushReq, ThreadRecord, ThreadStatus, ThreadSwitchModelReq, WorkerDoneReq,
-    WorkerListReq, WorkerStartReq, WorktreeApplyPatchReq, WorktreeApplyPatchResp,
-    WorktreeCardState, WorktreeCardUpdateReq, WorktreeCommitReq, WorktreeCommitResp,
-    WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq, WorktreePrDraftResp,
-    WorktreePushReq, WorktreePushResp, WorktreeRecord, WorktreeRemoveReq, WorktreeStatusReq,
-    WorktreeStatusResp,
+    ThreadQueuePushReq, ThreadRecord, ThreadSettleReq, ThreadStatus, ThreadSwitchModelReq,
+    ThreadUnsettleReq, WorkerDoneReq, WorkerListReq, WorkerStartReq, WorktreeApplyPatchReq,
+    WorktreeApplyPatchResp, WorktreeCardState, WorktreeCardUpdateReq, WorktreeCommitReq,
+    WorktreeCommitResp, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq,
+    WorktreePrDraftResp, WorktreePushReq, WorktreePushResp, WorktreeRecord, WorktreeRemoveReq,
+    WorktreeStatusReq, WorktreeStatusResp,
 };
 use srx_sys::{CowClone, NativeCowClone, OsClock, SystemClock};
 use std::io::{Read, Write as _};
@@ -2876,7 +2876,13 @@ impl OrchestrationStore {
             created_ns: now_ns,
         };
         let conn = self.conn.lock().map_err(|_| lock_err())?;
-        let _ = get_thread(&conn, &req.thread_id)?;
+        let thread = get_thread(&conn, &req.thread_id)?;
+        if thread.status == ThreadStatus::Archived {
+            return Err(DaemonError::BadRequest(format!(
+                "cannot send or queue prompt on archived thread: {}",
+                req.thread_id
+            )));
+        }
         let pending: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM thread_queue WHERE thread_id = ?1 AND delivered = 0",
@@ -2901,11 +2907,19 @@ impl OrchestrationStore {
             ],
         )
         .map_err(store_err)?;
-        conn.execute(
-            "UPDATE threads SET updated_ns = ?1 WHERE id = ?2",
-            params![now_ns, req.thread_id],
-        )
-        .map_err(store_err)?;
+        if thread.status == ThreadStatus::Settled {
+            conn.execute(
+                "UPDATE threads SET status = 'active', updated_ns = ?1 WHERE id = ?2",
+                params![now_ns, req.thread_id],
+            )
+            .map_err(store_err)?;
+        } else {
+            conn.execute(
+                "UPDATE threads SET updated_ns = ?1 WHERE id = ?2",
+                params![now_ns, req.thread_id],
+            )
+            .map_err(store_err)?;
+        }
         Ok(item)
     }
 
@@ -2983,6 +2997,44 @@ impl OrchestrationStore {
             target_thread: target,
             scrubbed_summary,
         })
+    }
+
+    /// Settles a thread while keeping it searchable (`CMD_THREAD_SETTLE`).
+    pub fn thread_settle(&self, req: &ThreadSettleReq) -> Result<ThreadRecord, DaemonError> {
+        let now_ns = SystemClock.now_ns();
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        let thread = get_thread(&conn, &req.thread_id)?;
+        if thread.status == ThreadStatus::Archived {
+            return Err(DaemonError::BadRequest(format!(
+                "cannot settle archived thread: {}",
+                req.thread_id
+            )));
+        }
+        conn.execute(
+            "UPDATE threads SET status = 'settled', updated_ns = ?1 WHERE id = ?2",
+            params![now_ns, req.thread_id],
+        )
+        .map_err(store_err)?;
+        get_thread(&conn, &req.thread_id)
+    }
+
+    /// Reopens a settled thread back to active (`CMD_THREAD_UNSETTLE`).
+    pub fn thread_unsettle(&self, req: &ThreadUnsettleReq) -> Result<ThreadRecord, DaemonError> {
+        let now_ns = SystemClock.now_ns();
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        let thread = get_thread(&conn, &req.thread_id)?;
+        if thread.status == ThreadStatus::Archived {
+            return Err(DaemonError::BadRequest(format!(
+                "cannot unsettle archived thread: {}",
+                req.thread_id
+            )));
+        }
+        conn.execute(
+            "UPDATE threads SET status = 'active', updated_ns = ?1 WHERE id = ?2",
+            params![now_ns, req.thread_id],
+        )
+        .map_err(store_err)?;
+        get_thread(&conn, &req.thread_id)
     }
 
     /// Archives a thread (`CMD_THREAD_ARCHIVE`).

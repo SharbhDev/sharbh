@@ -239,6 +239,45 @@ fn thread_hub_queue_handoff_checkpoints_git_and_pair_approval() {
         "v2-unstaged\n"
     );
 
+    let settled = match store.thread_settle(&srx_proto::ThreadSettleReq {
+        thread_id: thread.id.clone(),
+    }) {
+        Ok(t) => t,
+        Err(e) => panic!("thread_settle: {e}"),
+    };
+    assert_eq!(settled.status, ThreadStatus::Settled);
+
+    let unsettled = match store.thread_unsettle(&srx_proto::ThreadUnsettleReq {
+        thread_id: thread.id.clone(),
+    }) {
+        Ok(t) => t,
+        Err(e) => panic!("thread_unsettle: {e}"),
+    };
+    assert_eq!(unsettled.status, ThreadStatus::Active);
+
+    // Sending/queuing onto a settled thread automatically reopens it to Active.
+    let resettled = match store.thread_settle(&srx_proto::ThreadSettleReq {
+        thread_id: thread.id.clone(),
+    }) {
+        Ok(t) => t,
+        Err(e) => panic!("thread_settle (2nd): {e}"),
+    };
+    assert_eq!(resettled.status, ThreadStatus::Settled);
+    let _ = store
+        .thread_queue_push(&ThreadQueuePushReq {
+            thread_id: thread.id.clone(),
+            mode: ThreadQueueMode::Queue,
+            prompt: "reopen me".to_owned(),
+        })
+        .unwrap_or_else(|e| panic!("queue_push reopen: {e}"));
+    let after_send = store
+        .thread_list()
+        .unwrap_or_else(|e| panic!("thread_list: {e}"))
+        .into_iter()
+        .find(|t| t.id == thread.id)
+        .unwrap_or_else(|| panic!("thread missing after queue_push"));
+    assert_eq!(after_send.status, ThreadStatus::Active);
+
     let archived = match store.thread_archive(&srx_proto::ThreadArchiveReq {
         thread_id: thread.id.clone(),
     }) {
@@ -246,6 +285,31 @@ fn thread_hub_queue_handoff_checkpoints_git_and_pair_approval() {
         Err(e) => panic!("thread_archive: {e}"),
     };
     assert_eq!(archived.status, ThreadStatus::Archived);
+
+    // Archived threads fail closed on send/queue, settle, and unsettle.
+    assert!(
+        store
+            .thread_queue_push(&ThreadQueuePushReq {
+                thread_id: thread.id.clone(),
+                mode: ThreadQueueMode::Steer,
+                prompt: "blocked".to_owned(),
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .thread_settle(&srx_proto::ThreadSettleReq {
+                thread_id: thread.id.clone(),
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .thread_unsettle(&srx_proto::ThreadUnsettleReq {
+                thread_id: thread.id.clone(),
+            })
+            .is_err()
+    );
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);

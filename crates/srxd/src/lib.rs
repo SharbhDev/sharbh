@@ -175,9 +175,10 @@ pub use srx_proto::{
     CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
     CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
     CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
-    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
-    CMD_VERIFY_STATUS, CMD_VOICE_SESSION, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART,
-    CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
+    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SETTLE, CMD_THREAD_SWITCH_MODEL, CMD_THREAD_UNSETTLE,
+    CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_VOICE_SESSION,
+    CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART, CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH,
+    CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
     CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH,
     CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_DIFF_FILE,
     CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
@@ -4246,6 +4247,32 @@ impl DaemonRuntime {
                 }
                 let req: srx_proto::ThreadArchiveReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.orch.thread_archive(&req)?)
+            }
+            CMD_THREAD_SETTLE => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_THREAD_SETTLE));
+                }
+                let req: srx_proto::ThreadSettleReq = decode_json(&env.body_bytes)?;
+                let rec = self.orch.thread_settle(&req)?;
+                self.record_t3_audit(
+                    "operator",
+                    "thread_settle",
+                    &serde_json::json!({ "thread_id": rec.id }).to_string(),
+                );
+                encode_json(&rec)
+            }
+            CMD_THREAD_UNSETTLE => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_THREAD_UNSETTLE));
+                }
+                let req: srx_proto::ThreadUnsettleReq = decode_json(&env.body_bytes)?;
+                let rec = self.orch.thread_unsettle(&req)?;
+                self.record_t3_audit(
+                    "operator",
+                    "thread_unsettle",
+                    &serde_json::json!({ "thread_id": rec.id }).to_string(),
+                );
+                encode_json(&rec)
             }
             CMD_EDITOR_OPEN => {
                 let req: EditorOpenRequest = decode_json(&env.body_bytes)?;
