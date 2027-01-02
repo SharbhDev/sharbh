@@ -11,6 +11,7 @@ pub fn run_with_options(repo_root: &Path, strict: bool) -> Result<(), String> {
     check_github_script_policy(repo_root, &mut errors);
     check_toml_files(repo_root, &mut errors);
     check_workspace_hygiene(repo_root, &mut errors);
+    check_no_room_a_checkout_in_root(repo_root, &mut errors);
     check_manifest_path_containment(repo_root, &mut errors);
     check_vendor_provenance(repo_root, &mut errors);
     check_cleanroom_assets(repo_root, &mut errors);
@@ -1789,6 +1790,19 @@ fn walk_forbidden_scripts(
                 .to_string_lossy()
                 .replace('\\', "/");
             forbidden.push(rel);
+        }
+    }
+}
+
+fn check_no_room_a_checkout_in_root(repo_root: &Path, errors: &mut Vec<String>) {
+    const FORBIDDEN_ROOM_A_DIRS: &[&str] = &[
+        "orca", "opencode", "t3code", "zed", "multica", "logseq", "sublime",
+    ];
+    for name in FORBIDDEN_ROOM_A_DIRS {
+        if fs::symlink_metadata(repo_root.join(name)).is_ok() {
+            errors.push(format!(
+                "Room A/B violation: external reference directory '{name}/' must live in SRX_ROOM_A_DIR outside the repository root (see design/labs.md)."
+            ));
         }
     }
 }
@@ -7283,6 +7297,26 @@ mod nested {
             "expected symlinked http.rs parity rejection, got: {http_errs:?}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn validate_room_a_root_hygiene_rejects_rival_dir() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = make_temp("srx-val-room-a-root")?;
+        let mut clean_errs = Vec::new();
+        super::check_no_room_a_checkout_in_root(&dir, &mut clean_errs);
+        assert!(clean_errs.is_empty(), "expected clean root: {clean_errs:?}");
+
+        fs::create_dir_all(dir.join("orca"))?;
+        let mut dirty_errs = Vec::new();
+        super::check_no_room_a_checkout_in_root(&dir, &mut dirty_errs);
+        assert!(
+            dirty_errs
+                .iter()
+                .any(|e| e.contains("'orca/'") && e.contains("SRX_ROOM_A_DIR")),
+            "expected Room A root-hygiene violation, got: {dirty_errs:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

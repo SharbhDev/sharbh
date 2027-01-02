@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`@sarvex`)
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Active (Wave 0 In Progress)
 * **Date:** 2027-01-02
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **References:** [Design Index](./README.md) | [Desktop Workbench](./workbench.md) | [Minimal Interface](./minimal.md) | [Minimal Canvas](./canvas.md) | [View Routing](./view.md) | [Settings](./settings.md) | [Bots](./bots.md) | [Spaces](./spaces.md) | [OpenCode Surfaces](./opencode.md) | [Multica Parity](./multica.md) | [Convergence Architecture](./convergence.md) | [Labs Isolation](./labs.md) | [Feature Freeze](../features/freeze.md) | [Journeys Catalog](../journeys/README.md) | [Orca Dossier](../dossiers/orca/README.md) | [Workspace Rules](../AGENTS.md)
@@ -70,7 +70,7 @@ flowchart LR
   6. `Plugins` (retained declarative `UiSlotTree` `plugin:<id>` panels).
   Hide `bot-*`, `pr-checks`, `browser`, `emulator`, and `plugin:<id>` tabs until their worker or grant is active.
 * **Multi-window GPUI (`DesktopAppHub`):** Extract one process-global `DesktopAppHub` (`gpui::Global`) before any second window opens. It owns one `DaemonWorker`, one multiplexed push stream, and one `HotExitCoordinator` keyed by `(window_id, buffer_path)`. Keep `workbench-layout.v2.json` unchanged on disk. Store additive window and space geometry in `srx-kernel.db` (`KERNEL_V28+`). Enforce `Zone-0` `SafetyCapsule` non-occlusion across every popout and floating overlay. Space and popout windows omit the global App Rail and show a parent-context breadcrumb.
-* **Open timing decision:** Goldfish reviewers disagreed on whether multi-window popouts and floating overlays land in Wave 4 (amending [workbench.md](./workbench.md)) or stay deferred past Checkpoint `0D`. Resolve this choice before drafting the formal RFC.
+* **Locked timing decision:** Amend [workbench.md](./workbench.md) and deliver `DesktopAppHub` multi-window popouts, Spaces, and floating overlays in Wave 4 while preserving `ChromePosture::Canvas` at rest and `Zone-0` non-occlusion.
 
 ---
 
@@ -161,8 +161,8 @@ Seven parallel Goldfish reviewers audited the hypothesis. They found four struct
 | **Mint new `CapFlags` bits or bump `SRX_MOBILE_ABI_VERSION` to `2`** | Rejected | Only `12` `CapFlags` bits remain (`52/64` used); breaking Mobile ABI v1 breaks `N-4` App Store/MDM clients. Use `EXT_TAG_CAP_EXT_V2` and `HostRouteFrame`. |
 | **Build bespoke Rust CLI domains for 15+ SaaS apps** | Rejected | Violates [AGENTS.md](../AGENTS.md) Sections 1–2 and bloats `srx --help`; route SaaS connectors through `MCP` and `srx-bots`. |
 | **Extend `features/ledger.yaml` with parity rows** | Rejected | `features/ledger.yaml` is owned by automated `srx-track` dossier scraping; hand edits create merge conflicts. |
-| **Parity ledger choice: dedicated `SRX-YAML-1` `features/parity/orca.yaml` vs. extend `features/freeze.md` + `journeys/`** | Open | Dedicated `features/parity/orca.yaml` gives exact anchor checks (`--base-ref` ratchet), while extending `features/freeze.md` and `journeys/` avoids a fifth ledger. |
-| **Multi-window timing: Wave 4 `DesktopAppHub` popouts vs. defer past Checkpoint `0D`** | Open | Wave 4 delivers full Orca window parity; deferral honors the existing non-goal in [workbench.md](./workbench.md) and reduces Wave 1–3 risk. |
+| **Parity ledger choice: dedicated `SRX-YAML-1` `features/parity/orca.yaml` vs. extend `features/freeze.md` + `journeys/`** | Decided (`features/parity/orca.yaml`) | Dedicated `SRX-YAML-1` `features/parity/orca.yaml` plus `cargo xtask parity check|verify` enforces anchor proofs and `--base-ref` ratchets offline. |
+| **Multi-window timing: Wave 4 `DesktopAppHub` popouts vs. defer past Checkpoint `0D`** | Decided (Wave 4) | Wave 4 amends [workbench.md](./workbench.md) to deliver `DesktopAppHub` popouts, Spaces, and floating overlays with `ChromePosture::Canvas` at rest and `Zone-0` non-occlusion. |
 
 ---
 
@@ -201,11 +201,11 @@ Wave 0 fixes ten verified defects across `srxd`, `srx-ui`, `srx-web`, and `srx-r
 ## Key Decisions and Staging for Next Steps
 
 * **Resolved in Step 1:** Core clean-room parity (excluding `pet-window`, `star-nag`, `Composio`, and bundled CLI wrappers); tiered six-surface roles; unified Orca-first App Rail with optional `IDE` mode; grouped Settings with full portable knob parity; opt-in lazy workers under `AirgapLocal`; Wave 0 bug fixes first.
-* **Open for Step 3 Resolution:**
-  1. **Room A eviction:** Move untracked rival checkout out of repository root into `SRX_ROOM_A_DIR` and add root-hygiene CI check.
-  2. **Multi-window timing:** Amend [workbench.md](./workbench.md) for Wave 4 `DesktopAppHub` popouts, Spaces, and floating overlays, or defer multi-window past Checkpoint `0D`.
-  3. **Parity ledger shape:** Add dedicated zero-dep `SRX-YAML-1` `features/parity/orca.yaml` plus `cargo xtask parity check|verify`, or fold rows into existing `features/freeze.md` and `journeys/`.
-  4. **CLI, Settings, and Mobile cuts:** Confirm collapsing `15+` SaaS CLIs into `MCP`/`srx-bots`, refusing `~70%` Electron/wrapper/cookie knobs, and scoping Mobile to supervision routes over frozen `ABI v1`.
+* **Resolved in Step 3:**
+  1. **Room A eviction (Complete):** Moved untracked rival checkout to external `SRX_ROOM_A_DIR` (`/Users/sarvex/Knowledge/room-a/repos/orca`) and added the `cargo xtask validate` root-hygiene guard.
+  2. **Multi-window timing (Locked):** Amend [workbench.md](./workbench.md) and deliver Wave 4 `DesktopAppHub` popouts, Spaces, and floating overlays with `ChromePosture::Canvas` at rest and `Zone-0` non-occlusion.
+  3. **Parity ledger shape (Locked):** Use dedicated zero-dep `SRX-YAML-1` `features/parity/orca.yaml` plus `cargo xtask parity check|verify`.
+  4. **Wave 0 start (Active):** Fix all `10` verified worktree bugs first across `srxd`, `srx-ui`, `srx-web`, and `srx-relay`.
 
 ---
 
