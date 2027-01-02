@@ -29,12 +29,12 @@ locked = [
 unlocked = []
 
 [static_graph.runtime_default]
-transitive_crates = 598
-native_build_crates = 95
+transitive_crates = 607
+native_build_crates = 96
 
 [static_graph.optional]
-transitive_crates = 1139
-native_build_crates = 176
+transitive_crates = 1146
+native_build_crates = 177
 
 [dynamic_artifact]
 shipped_binary_kib = 0
@@ -52,6 +52,8 @@ code_paths = [
 [exit_class_overrides]
 gpui_platform_apple = "DisposableShim"
 zed-font-kit = "DisposableShim"
+html5ever = "Engine"
+pulldown-cmark = "Engine"
 rusqlite = "Engine"
 tokio = "Engine"
 wasmtime = "Engine"
@@ -76,3 +78,19 @@ sunset_version = "0.2.0"
 [[deny_sunsets]]
 id = "reqwest"
 sunset_version = "0.3.0"
+
+[[allow_increases]]
+crate = "html5ever"
+exit_class = "Engine"
+trait_wrapper = "crates/srx-webview/src/html.rs"
+adr_path = "adr/0057-html.md"
+sunset_version = "0.2.0"
+reason = "First-party Agent HTML engine parser accepted by ADR-0057."
+
+[[allow_increases]]
+crate = "pulldown-cmark"
+exit_class = "Engine"
+trait_wrapper = "crates/srx-kit"
+adr_path = "adr/0056-apps.md"
+sunset_version = "0.2.0"
+reason = "Layer 0 chat_dag markdown IR parser accepted by ADR-0056."

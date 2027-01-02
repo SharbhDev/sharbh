@@ -173,7 +173,7 @@ fn seq_tracker_unchanged_on_corrupt_or_trailing_payload() {
     let env = sample_envelope(rpc_kind::PLAN_GET, b"ok".to_vec());
     let mut payload = postcard::to_allocvec(&env).unwrap_or_else(|e| panic!("encode: {e}"));
     payload.push(0xEE);
-    let payload_crc = crc32c::crc32c(&payload);
+    let payload_crc = crc32c_pure(&payload);
 
     let build_frame = |plane: SocketPlane, body: &[u8], crc: u32| {
         let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + body.len());
@@ -208,7 +208,7 @@ fn seq_tracker_unchanged_on_corrupt_or_trailing_payload() {
 
     // Non-postcard garbage with valid CRC32C also leaves tracker at 0.
     let garbage = [0xFFu8; 4];
-    let bad_postcard = build_frame(SocketPlane::Client, &garbage, crc32c::crc32c(&garbage));
+    let bad_postcard = build_frame(SocketPlane::Client, &garbage, crc32c_pure(&garbage));
     assert!(matches!(
         decode_frame(&bad_postcard, false, &mut seq),
         Err(ProtoError::Codec(_))

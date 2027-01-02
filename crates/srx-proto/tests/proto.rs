@@ -51,8 +51,38 @@ fn packed_viewport_frame_v1_size_is_48_bytes() {
     assert_eq!(std::mem::align_of::<PackedViewportFrameV1>(), 8);
 }
 
+fn crc32c_bitwise_oracle(data: &[u8]) -> u32 {
+    const POLY: u32 = 0x82F6_3B78;
+    let mut crc: u32 = !0;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (POLY & mask);
+        }
+    }
+    !crc
+}
+
 #[test]
-fn crc32c_pure_matches_hardware_crate() {
+fn crc32c_pure_matches_rfc3720_vectors_and_bitwise_oracle() {
+    let asc_32: Vec<u8> = (0u8..32).collect();
+    let desc_32: Vec<u8> = (0u8..32).rev().collect();
+    let zeros_32 = [0u8; 32];
+    let ones_32 = [0xFFu8; 32];
+
+    let vectors: [(&[u8], u32); 6] = [
+        (b"", 0x0000_0000),
+        (b"123456789", 0xE306_9283),
+        (&zeros_32, 0x8A91_36AA),
+        (&ones_32, 0x62A8_AB43),
+        (&asc_32, 0x46DD_794E),
+        (&desc_32, 0x113F_DB5C),
+    ];
+    for (input, expected) in vectors {
+        assert_eq!(crc32c_pure(input), expected);
+    }
+
     let samples: [&[u8]; 4] = [
         b"",
         b"123456789",
@@ -60,9 +90,8 @@ fn crc32c_pure_matches_hardware_crate() {
         &[0xFF; 512],
     ];
     for sample in samples {
-        assert_eq!(crc32c_pure(sample), crc32c::crc32c(sample));
+        assert_eq!(crc32c_pure(sample), crc32c_bitwise_oracle(sample));
     }
-    assert_eq!(crc32c_pure(b"123456789"), 0xE306_9283);
 }
 
 #[test]
@@ -222,7 +251,7 @@ fn decode_frame_rejects_trailing_payload_bytes() {
         Err(e) => panic!("encode failed: {e}"),
     };
     payload.push(0xEE);
-    let payload_crc = crc32c::crc32c(&payload);
+    let payload_crc = crc32c_pure(&payload);
 
     let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
     frame.extend_from_slice(&FRAME_MAGIC);
