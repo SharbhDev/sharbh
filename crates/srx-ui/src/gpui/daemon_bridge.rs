@@ -190,7 +190,6 @@ pub(crate) fn extract_host_discovery_updated_epoch(
         .max()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn extract_host_usage_rollup_updated_epoch(
     events: &[srx_proto::DaemonEventFrame],
 ) -> Option<u64> {
@@ -571,6 +570,9 @@ impl SharbhDesktopView {
                     if !self.shell.is_kiosk_tv()
                         && let Some(ref rollup) = snapshot.host_usage_rollup
                     {
+                        if rollup.rollup_epoch > self.last_usage_rollup_push_epoch {
+                            self.last_usage_rollup_push_epoch = rollup.rollup_epoch;
+                        }
                         let _ = self.oc.apply_host_usage_rollup(rollup.clone());
                     }
                     self.apply_daemon_snapshot(*snapshot);
@@ -586,8 +588,13 @@ impl SharbhDesktopView {
                 }
                 Ok(DesktopLiveResult::HostDiscovery(None)) => {}
                 Ok(DesktopLiveResult::HostUsageRollup(Some(resp))) => {
-                    if !self.shell.is_kiosk_tv() && self.oc.apply_host_usage_rollup(resp) {
-                        self.mark_region_dirty(PartRegion::MainStage);
+                    if !self.shell.is_kiosk_tv() {
+                        if resp.rollup_epoch > self.last_usage_rollup_push_epoch {
+                            self.last_usage_rollup_push_epoch = resp.rollup_epoch;
+                        }
+                        if self.oc.apply_host_usage_rollup(resp) {
+                            self.mark_region_dirty(PartRegion::MainStage);
+                        }
                     }
                 }
                 Ok(DesktopLiveResult::HostUsageRollup(None)) => {}
@@ -681,6 +688,28 @@ impl SharbhDesktopView {
                 let _ = self.submit_daemon_action(
                     DesktopLiveAction::HostDiscoveryStatus {
                         force_refresh: false,
+                    },
+                    None,
+                    false,
+                );
+                count += 1;
+            }
+        }
+        if !self.shell.is_kiosk_tv()
+            && let Some(push_epoch) = extract_host_usage_rollup_updated_epoch(&quota_events)
+        {
+            let applied_epoch = self
+                .shell
+                .live_state()
+                .host_usage_rollup
+                .as_ref()
+                .map_or(0, |r| r.rollup_epoch);
+            if push_epoch > applied_epoch && push_epoch > self.last_usage_rollup_push_epoch {
+                self.last_usage_rollup_push_epoch = push_epoch;
+                self.mark_region_dirty(PartRegion::StatusBar);
+                let _ = self.submit_daemon_action(
+                    DesktopLiveAction::HostUsageRollup {
+                        force_rescan: false,
                     },
                     None,
                     false,

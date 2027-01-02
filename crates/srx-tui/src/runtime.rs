@@ -14211,6 +14211,34 @@ pub(crate) fn extract_host_usage_rollup_updated_epoch(
         .max()
 }
 
+/// Refreshes host discovery and usage rollups monotonically from pushed daemon events.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn apply_host_push_events(
+    app: &mut TuiApp,
+    bridge: &DaemonBridge,
+    events: &[srx_proto::DaemonEventFrame],
+) -> (bool, bool) {
+    let mut refreshed_discovery = false;
+    let mut refreshed_rollup = false;
+    if let Some(push_epoch) = extract_host_discovery_updated_epoch(events) {
+        let applied_epoch = app.host_discovery.as_ref().map_or(0, |d| d.discovery_epoch);
+        if push_epoch > applied_epoch
+            && let Ok(Some(snap)) = bridge.host_discovery_status(false)
+        {
+            refreshed_discovery = app.apply_host_discovery_snapshot(snap);
+        }
+    }
+    if let Some(push_epoch) = extract_host_usage_rollup_updated_epoch(events) {
+        let applied_epoch = app.host_usage_rollup.as_ref().map_or(0, |r| r.rollup_epoch);
+        if push_epoch > applied_epoch
+            && let Ok(Some(rollup)) = bridge.host_usage_rollup(false)
+        {
+            refreshed_rollup = app.apply_host_usage_rollup(rollup);
+        }
+    }
+    (refreshed_discovery, refreshed_rollup)
+}
+
 #[cfg(test)]
 mod browser_add_to_chat_tests {
     use super::*;
@@ -14635,6 +14663,177 @@ mod browser_add_to_chat_tests {
             Some(6)
         );
         assert_eq!(extract_host_usage_rollup_updated_epoch(&frames[..1]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_push_events_refresh_monotonically_and_skip_stale_epochs() {
+        use srx_proto::{
+            EXT_CAP_HOST_DISCOVERY_V1, EXT_CAP_HOST_USAGE_ROLLUP_V1, EXT_TAG_CAP_EXT_V2,
+            ExtTlvEntry, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope, ServerHello,
+            SocketPlane, StreamSeqTracker, encode_cap_ext_v2, encode_ext_tlv, read_wire_frame,
+            write_wire_frame,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-tui-host-push-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sock = dir.join("client.sock");
+        let listener = UnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        let discovery_calls = Arc::new(AtomicUsize::new(0));
+        let rollup_calls = Arc::new(AtomicUsize::new(0));
+        let dc = Arc::clone(&discovery_calls);
+        let rc = Arc::clone(&rollup_calls);
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut recv_seq = StreamSeqTracker::new();
+                if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                    continue;
+                }
+                let ext =
+                    encode_cap_ext_v2(&[EXT_CAP_HOST_DISCOVERY_V1, EXT_CAP_HOST_USAGE_ROLLUP_V1])
+                        .and_then(|value| {
+                            encode_ext_tlv(&[ExtTlvEntry {
+                                tag: EXT_TAG_CAP_EXT_V2,
+                                flags: 0,
+                                value,
+                            }])
+                        })
+                        .unwrap_or_default();
+                let sh = ServerHello {
+                    negotiated: ProtoVersion::CURRENT,
+                    daemon_nonce: [9u8; 32],
+                    requires_reconnect_mac: false,
+                    session_caps: 0,
+                };
+                let sh_env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                    ext_bytes: ext,
+                };
+                let _ = write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    FrameFlags::empty(),
+                    0,
+                    &sh_env,
+                    true,
+                );
+                let _ = read_wire_frame(&mut stream, true, &mut recv_seq);
+                let mut send_seq = 1u64;
+                if let Ok((_, env)) = read_wire_frame(&mut stream, false, &mut recv_seq) {
+                    let body = match env.kind {
+                        srx_proto::CMD_HOST_DISCOVERY_STATUS => {
+                            dc.fetch_add(1, Ordering::SeqCst);
+                            serde_json::to_vec(&srx_proto::HostDiscoveryStatusResp {
+                                discovery_epoch: 4,
+                                probe_stage: srx_proto::ProbeStage::FullReady,
+                                debounced: false,
+                                retry_after_ms: 0,
+                                defaults: srx_proto::HostDetectedDefaultsDto::default(),
+                                accounts: Vec::new(),
+                                diagnostics: srx_proto::HostDiscoveryDiagnostics::default(),
+                            })
+                            .unwrap_or_default()
+                        }
+                        srx_proto::CMD_HOST_USAGE_ROLLUP => {
+                            rc.fetch_add(1, Ordering::SeqCst);
+                            serde_json::to_vec(&srx_proto::HostUsageRollupResp {
+                                enabled: true,
+                                rollup_epoch: 6,
+                                ..srx_proto::HostUsageRollupResp::default()
+                            })
+                            .unwrap_or_default()
+                        }
+                        _ => b"{}".to_vec(),
+                    };
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: body,
+                        ext_bytes: Vec::new(),
+                    };
+                    let _ = write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        send_seq,
+                        &resp,
+                        false,
+                    );
+                    send_seq = send_seq.saturating_add(1);
+                }
+                let _ = send_seq;
+            }
+        });
+
+        let bridge = DaemonBridge::new(dir.clone());
+        let mut app = TuiApp::new();
+        let events = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 1,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":4,"probe_stage":"FullReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 2,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":6,"files_tracked":1,"provider_count":1}"#
+                        .to_owned(),
+            },
+        ];
+        assert_eq!(
+            apply_host_push_events(&mut app, &bridge, &events),
+            (true, true)
+        );
+        assert_eq!(discovery_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rollup_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            app.host_discovery.as_ref().map(|d| d.discovery_epoch),
+            Some(4)
+        );
+        assert_eq!(
+            app.host_usage_rollup.as_ref().map(|r| r.rollup_epoch),
+            Some(6)
+        );
+
+        // Stale or equal epochs trigger zero RPCs.
+        let stale = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 3,
+                topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                payload_json: r#"{"discovery_epoch":4,"probe_stage":"FullReady"}"#.to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 4,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":5,"files_tracked":1,"provider_count":1}"#
+                        .to_owned(),
+            },
+        ];
+        assert_eq!(
+            apply_host_push_events(&mut app, &bridge, &stale),
+            (false, false)
+        );
+        assert_eq!(discovery_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rollup_calls.load(Ordering::SeqCst), 1);
+
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
