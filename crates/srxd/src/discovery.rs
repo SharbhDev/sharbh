@@ -178,6 +178,14 @@ impl HostDiscoveryState {
             .providers
             .iter()
             .any(|p| p.source_kind == "opencode_json" && p.request_count > 0);
+        let has_kimi = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "kimi_jsonl" && p.request_count > 0);
+        let has_copilot = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "copilot_jsonl" && p.request_count > 0);
         let prev = self.current_snapshot();
         let mut next = (*prev).clone();
         let mut updated = false;
@@ -187,6 +195,8 @@ impl HostDiscoveryState {
                 "host-cli:codex" => Some((has_codex, "local_session_jsonl")),
                 "host-cli:gemini" => Some((has_gemini, "local_session_json")),
                 "host-cli:opencode" => Some((has_opencode, "local_session_json")),
+                "host-cli:kimi" => Some((has_kimi, "local_session_jsonl")),
+                "host-cli:copilot" => Some((has_copilot, "local_session_jsonl")),
                 _ => None,
             };
             if let Some((active, source_tag)) = target {

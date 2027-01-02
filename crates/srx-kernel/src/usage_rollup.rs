@@ -342,6 +342,8 @@ enum LogFlavor {
     Codex,
     Gemini,
     OpenCode,
+    Kimi,
+    Copilot,
 }
 
 impl LogFlavor {
@@ -351,6 +353,8 @@ impl LogFlavor {
             Self::Codex => "openai",
             Self::Gemini => "google",
             Self::OpenCode => "opencode-go",
+            Self::Kimi => "moonshot",
+            Self::Copilot => "github-copilot",
         }
     }
 
@@ -360,6 +364,8 @@ impl LogFlavor {
             Self::Codex => "codex_jsonl",
             Self::Gemini => "gemini_json",
             Self::OpenCode => "opencode_json",
+            Self::Kimi => "kimi_jsonl",
+            Self::Copilot => "copilot_jsonl",
         }
     }
 
@@ -531,6 +537,8 @@ impl FileRollupCursor {
         match self.flavor {
             LogFlavor::Claude => self.process_claude_line(raw_line),
             LogFlavor::Codex => self.process_codex_line(raw_line),
+            LogFlavor::Kimi => self.process_kimi_line(raw_line),
+            LogFlavor::Copilot => self.process_copilot_line(raw_line),
             LogFlavor::Gemini | LogFlavor::OpenCode => {}
         }
     }
@@ -830,6 +838,132 @@ impl FileRollupCursor {
         self.lines_parsed = self.lines_parsed.saturating_add(1);
     }
 
+    fn process_kimi_line(&mut self, raw_line: &[u8]) {
+        if !contains_subslice(raw_line, b"usage") && !contains_subslice(raw_line, b"tokens") {
+            return;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw_line) else {
+            self.lines_skipped = self.lines_skipped.saturating_add(1);
+            return;
+        };
+        let payload = val.get("payload");
+        let model_raw = val
+            .get("model")
+            .or_else(|| payload.and_then(|p| p.get("model")))
+            .or_else(|| val.get("metadata").and_then(|m| m.get("model")))
+            .and_then(serde_json::Value::as_str);
+        let model = model_raw
+            .map(|m| sanitize_model_name(Some(m)))
+            .filter(|m| m != UNKNOWN_MODEL)
+            .unwrap_or_else(|| self.current_model.clone());
+        if model != UNKNOWN_MODEL {
+            self.current_model = model.clone();
+        }
+        let Some(usage) = val
+            .get("token_usage")
+            .or_else(|| val.get("usage"))
+            .or_else(|| payload.and_then(|p| p.get("token_usage")))
+            .or_else(|| payload.and_then(|p| p.get("usage")))
+            .filter(|u| u.is_object())
+        else {
+            return;
+        };
+        let input = json_u64(usage, "input_tokens").max(json_u64(usage, "prompt_tokens"));
+        let output = json_u64(usage, "output_tokens").max(json_u64(usage, "completion_tokens"));
+        let cache_read = json_u64(usage, "cache_read_input_tokens")
+            .max(json_u64(usage, "cached_tokens"))
+            .max(json_u64(usage, "cache_read_tokens"));
+        let cache_write = json_u64(usage, "cache_creation_input_tokens")
+            .max(json_u64(usage, "cache_write_tokens"));
+        let reasoning =
+            json_u64(usage, "reasoning_tokens").max(json_u64(usage, "reasoning_output_tokens"));
+        let ts_ms = parse_timestamp_value(
+            val.get("timestamp")
+                .or_else(|| val.get("ts"))
+                .or_else(|| val.get("created_at")),
+        );
+        let ev = UsageEvent {
+            model,
+            ts_ms,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            reasoning,
+        };
+        if !ev.is_zero() {
+            self.settled_events.push(ev);
+        }
+        self.lines_parsed = self.lines_parsed.saturating_add(1);
+    }
+
+    fn process_copilot_line(&mut self, raw_line: &[u8]) {
+        if !contains_subslice(raw_line, b"usage")
+            && !contains_subslice(raw_line, b"Tokens")
+            && !contains_subslice(raw_line, b"tokens")
+        {
+            return;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw_line) else {
+            self.lines_skipped = self.lines_skipped.saturating_add(1);
+            return;
+        };
+        let data = val.get("data");
+        let payload = val.get("payload");
+        let line_type = val
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let model_raw = val
+            .get("model")
+            .or_else(|| data.and_then(|d| d.get("model")))
+            .or_else(|| payload.and_then(|p| p.get("model")))
+            .and_then(serde_json::Value::as_str);
+        let model = model_raw
+            .map(|m| sanitize_model_name(Some(m)))
+            .filter(|m| m != UNKNOWN_MODEL)
+            .unwrap_or_else(|| self.current_model.clone());
+        if model != UNKNOWN_MODEL {
+            self.current_model = model.clone();
+        }
+        let Some(usage) = val
+            .get("usage")
+            .or_else(|| data.and_then(|d| d.get("usage")))
+            .or_else(|| payload.and_then(|p| p.get("usage")))
+            .or(
+                if matches!(line_type, "assistant.usage" | "session.usage") {
+                    data
+                } else {
+                    None
+                },
+            )
+            .filter(|u| u.is_object())
+        else {
+            return;
+        };
+        let input = json_u64(usage, "inputTokens").max(json_u64(usage, "input_tokens"));
+        let output = json_u64(usage, "outputTokens").max(json_u64(usage, "output_tokens"));
+        let cache_read =
+            json_u64(usage, "cacheReadTokens").max(json_u64(usage, "cache_read_tokens"));
+        let cache_write =
+            json_u64(usage, "cacheWriteTokens").max(json_u64(usage, "cache_write_tokens"));
+        let reasoning = json_u64(usage, "reasoningTokens").max(json_u64(usage, "reasoning_tokens"));
+        let ts_ms = parse_timestamp_value(val.get("timestamp").or_else(|| val.get("ts")));
+        let ev = UsageEvent {
+            model,
+            ts_ms,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            reasoning,
+        };
+        if !ev.is_zero() {
+            self.settled_events.push(ev);
+        }
+        self.lines_parsed = self.lines_parsed.saturating_add(1);
+    }
+
     fn consume_chunk(&mut self, bytes: &[u8]) {
         let mut pos = 0usize;
         while pos < bytes.len() {
@@ -868,7 +1002,7 @@ impl FileRollupCursor {
 
 fn is_matching_usage_file(path: &Path, flavor: LogFlavor) -> bool {
     match flavor {
-        LogFlavor::Claude | LogFlavor::Codex => path
+        LogFlavor::Claude | LogFlavor::Codex | LogFlavor::Kimi | LogFlavor::Copilot => path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("jsonl")),
@@ -974,6 +1108,19 @@ fn provider_roots(fs: &dyn UsageRollupFs) -> Vec<(PathBuf, LogFlavor)> {
         if !roots.iter().any(|(p, _)| p == &mac_root) {
             roots.push((mac_root, LogFlavor::OpenCode));
         }
+    }
+    if let Some(kimi_home) = fs.env_var_value("KIMI_HOME") {
+        roots.push((PathBuf::from(kimi_home).join("sessions"), LogFlavor::Kimi));
+    } else if let Some(ref h) = home {
+        roots.push((h.join(".kimi").join("sessions"), LogFlavor::Kimi));
+    }
+    if let Some(copilot_home) = fs.env_var_value("COPILOT_HOME") {
+        roots.push((
+            PathBuf::from(copilot_home).join("session-state"),
+            LogFlavor::Copilot,
+        ));
+    } else if let Some(ref h) = home {
+        roots.push((h.join(".copilot").join("session-state"), LogFlavor::Copilot));
     }
     roots
 }
@@ -1098,7 +1245,10 @@ impl OfflineUsageRollupState {
                             LogFlavor::OpenCode => {
                                 cursor.process_opencode_json(&bytes, meta.modified_ms);
                             }
-                            LogFlavor::Claude | LogFlavor::Codex => {}
+                            LogFlavor::Claude
+                            | LogFlavor::Codex
+                            | LogFlavor::Kimi
+                            | LogFlavor::Copilot => {}
                         }
                         changed = true;
                     }
@@ -1799,5 +1949,94 @@ mod tests {
         let serialized = serde_json::to_string(&r4).unwrap_or_default();
         assert!(!serialized.contains(secret));
         assert!(r4.validate_bounds().is_ok());
+    }
+
+    #[test]
+    fn kimi_and_copilot_jsonl_incremental_symlinks_and_env_overrides() {
+        let mut fs = FakeUsageFs::new("/home/u", 1_767_350_400_000);
+        fs.env
+            .insert("KIMI_HOME".to_owned(), "/custom/kimi".to_owned());
+        fs.env
+            .insert("COPILOT_HOME".to_owned(), "/custom/copilot".to_owned());
+
+        let kimi_path = "/custom/kimi/sessions/s1.jsonl";
+        let kimi_link = "/custom/kimi/sessions/link.jsonl";
+        fs.symlinks.insert(PathBuf::from(kimi_link));
+        fs.put_file(
+            kimi_path,
+            concat!(
+                "not-json-with-usage\n",
+                "{\"model\":\"kimi-k2\",\"timestamp\":\"2027-01-02T10:00:00Z\",\"token_usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,\"cached_tokens\":10,\"cache_write_tokens\":4,\"reasoning_tokens\":7}}\n",
+                "{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}\n",
+            ),
+        );
+
+        let copilot_path = "/custom/copilot/session-state/events.jsonl";
+        fs.put_file(
+            copilot_path,
+            concat!(
+                "{\"type\":\"assistant.usage\",\"timestamp\":\"2027-01-02T10:05:00Z\",\"data\":{\"model\":\"gpt-4.1\",\"inputTokens\":80,\"outputTokens\":20,\"cacheReadTokens\":5,\"cacheWriteTokens\":2,\"reasoningTokens\":3}}\n",
+                "{\"event\":\"other\",\"data\":{\"note\":\"ignored\"}}\n",
+            ),
+        );
+
+        let mut state = OfflineUsageRollupState::new();
+        let cfg = opted_in_cfg();
+        let r1 = state.scan_incremental(&fs, &cfg);
+        assert!(r1.enabled);
+        assert_eq!(r1.symlink_skips, 1);
+
+        let kimi = r1
+            .providers
+            .iter()
+            .find(|p| p.source_kind == "kimi_jsonl")
+            .unwrap_or_else(|| panic!("missing kimi_jsonl: {:?}", r1.providers));
+        assert_eq!(kimi.provider, "moonshot");
+        assert_eq!(kimi.input_tokens, 100);
+        assert_eq!(kimi.output_tokens, 40);
+        assert_eq!(kimi.cache_read_tokens, 10);
+        assert_eq!(kimi.cache_write_tokens, 4);
+        assert_eq!(kimi.reasoning_tokens, 7);
+        assert_eq!(kimi.request_count, 1);
+        assert_eq!(kimi.lines_skipped, 1);
+
+        let copilot = r1
+            .providers
+            .iter()
+            .find(|p| p.source_kind == "copilot_jsonl")
+            .unwrap_or_else(|| panic!("missing copilot_jsonl: {:?}", r1.providers));
+        assert_eq!(copilot.provider, "github-copilot");
+        assert_eq!(copilot.input_tokens, 80);
+        assert_eq!(copilot.output_tokens, 20);
+        assert_eq!(copilot.cache_read_tokens, 5);
+        assert_eq!(copilot.cache_write_tokens, 2);
+        assert_eq!(copilot.reasoning_tokens, 3);
+        assert_eq!(copilot.request_count, 1);
+
+        // Incremental append reads only new bytes and aggregates per model.
+        fs.append_file(
+            kimi_path,
+            "{\"timestamp\":\"2027-01-02T10:10:00Z\",\"usage\":{\"input_tokens\":50,\"output_tokens\":10}}\n",
+        );
+        let r2 = state.scan_incremental(&fs, &cfg);
+        let kimi2 = r2
+            .providers
+            .iter()
+            .find(|p| p.source_kind == "kimi_jsonl")
+            .unwrap_or_else(|| panic!("missing kimi_jsonl r2"));
+        assert_eq!(kimi2.input_tokens, 150);
+        assert_eq!(kimi2.output_tokens, 50);
+        assert_eq!(kimi2.request_count, 2);
+        assert!(
+            r2.models
+                .iter()
+                .any(|m| m.provider == "moonshot" && m.model == "kimi-k2" && m.request_count == 2)
+        );
+        assert!(
+            r2.models
+                .iter()
+                .any(|m| m.provider == "github-copilot" && m.model == "gpt-4.1")
+        );
+        assert!(r2.validate_bounds().is_ok());
     }
 }
