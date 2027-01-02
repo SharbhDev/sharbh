@@ -11,16 +11,16 @@
 
 ## Overview
 
-This document defines how `sharbh`, `shulni`, `prangri`, and `mandrh` retain all `220` WebGL2 game surfaces and upgrade each page with grounded engineering narrative and verified references.
+This document defines how `sharbh`, `shulni`, `prangri`, and `mandrh` retain all `225` WebGL2 game surfaces and upgrade each page with grounded engineering narrative and verified references.
 Each game remains active as an interactive concept trainer alongside the four `*-island` studios and `sharbh`'s `8` pure-CSS drills.
 The previous retirement proposal is withdrawn; `adr/0013-arcade.md`, [Flagship Arcade](./flagship.md), [Arcade Design](./arcade.md), and [Cinema Optics Overhaul](./optics.md) stay active.
 
 ### Retained Inventory
 
-* **`sharbh` (`49` flagship + `6` arcade):** `tools/srx-flagship`, `tools/srx-flagship-sys` (`metro` through Wave `43` `sweep`), `tools/srx-arcade`, and `tools/srx-arcade-sys` (`cedar`, `undo`, `tokens`, `lattice`, `swarm`, `voice`), plus `tools/srx-island` and `8` pure-CSS scenario drills.
-* **`shulni` (`49` flagship + `6` arcade):** `crates/sn-flagship`, `crates/sn-flagship-sys` (`forge` through Wave `43` `slagsweep`), `crates/sn-arcade`, and `crates/sn-arcade-sys`, plus `crates/sn-island` and compiler katas.
-* **`prangri` (`49` flagship + `6` arcade):** `crates/pn-flagship`, `crates/pn-flagship-sys` (through Wave `43` `prismsweep`), `crates/pn-arcade`, and `crates/pn-arcade-sys` (`/play/{capsule,tile,contrast,seam,text,input}/`), plus `crates/pn-island`.
-* **`mandrh` (`49` flagship + `6` arcade):** `crates/mn-flagship`, `crates/mn-flagship-sys` (`ridge` through Wave `43` `sweep`), `crates/mn-arcade`, and `crates/mn-arcade-sys`, plus `crates/mn-island`.
+* **`sharbh` (`51` flagship + `6` arcade):** `tools/srx-flagship`, `tools/srx-flagship-sys` (`metro` through Wave `45` `flip`), `tools/srx-arcade`, and `tools/srx-arcade-sys` (`cedar`, `undo`, `tokens`, `lattice`, `swarm`, `voice`), plus `tools/srx-island` and `8` pure-CSS scenario drills.
+* **`shulni` (`50` flagship + `6` arcade):** `crates/sn-flagship`, `crates/sn-flagship-sys` (`forge` through Wave `44` `slagpush`), `crates/sn-arcade`, and `crates/sn-arcade-sys`, plus `crates/sn-island` and compiler katas.
+* **`prangri` (`50` flagship + `6` arcade):** `crates/pn-flagship`, `crates/pn-flagship-sys` (through Wave `44` `prismpush`), `crates/pn-arcade`, and `crates/pn-arcade-sys` (`/play/{capsule,tile,contrast,seam,text,input}/`), plus `crates/pn-island`.
+* **`mandrh` (`50` flagship + `6` arcade):** `crates/mn-flagship`, `crates/mn-flagship-sys` (`ridge` through Wave `44` `push`), `crates/mn-arcade`, and `crates/mn-arcade-sys`, plus `crates/mn-island`.
 
 ### Key Terms
 
@@ -52,7 +52,7 @@ The games are required learning surfaces, but generic arcade copy hides their en
 
 ### Goals
 
-* Replace generic arcade copy on all `49` flagship and `6` arcade titles in `sharbh` (and `shulni`, `prangri`, and `mandrh` equivalents) with real subsystem narratives.
+* Replace generic arcade copy on all `51` flagship and `6` arcade titles in `sharbh` (and `shulni`, `prangri`, and `mandrh` equivalents) with real subsystem narratives.
 * Render a zero-JS `<aside class="game-brief">` with mechanic-to-invariant rows, verified reference links, and a studio or CLI proof CTA on every game page.
 * Enforce build-time validation (`validate_flagship_narratives` in `tools/srx-site`) so every spec, ADR, principle, crate anchor, and DOI resolves cleanly.
 * Keep all WebGL2 PBR visuals, CSP airlocks, SHA-256 SRI pins, byte caps, and `Interactive Concept Trainer` labels unchanged.
@@ -127,26 +127,26 @@ flowchart LR
 
 ## Phased Implementation Plan
 
-### Phase 1: `Tantrh/sharbh` (`49` Flagship + `6` Arcade — Implemented)
+### Phase 1: `Tantrh/sharbh` (`51` Flagship + `6` Arcade — Implemented)
 
-1. Added `tools/srx-site/src/learn_narratives.rs` (`f578c5767`), then split it under `800` lines into `tools/srx-site/src/learn_narratives/{mod,early,recent}.rs` covering all `49` flagship and `6` arcade slugs (through Wave `43` `sweep`).
+1. Added `tools/srx-site/src/learn_narratives.rs` (`f578c5767`), then split it under `800` lines into `tools/srx-site/src/learn_narratives/{mod,early,recent}.rs` covering all `51` flagship and `6` arcade slugs (through Wave `45` `flip`, `2daf275cd`).
 2. Added `validate_flagship_narratives` called from `tools/srx-site/src/lib.rs` to check every `spec_ref`, `adr_ref`, `principle_ref`, `crate_anchor`, and `paper_doi` against repo files and `research/catalog.yaml`.
 3. Updated `render_flagship_page` and `render_drill` (`tools/srx-site/src/learn.rs`) to emit the zero-JS `<aside class="card game-brief">`, mechanic-to-invariant table, verified reference strip, and studio/CLI CTA.
 4. Wired `/learn/play/lift/` (`routes.rs`, `learn.rs`, `.github/workflows/website.yml`) and updated `build_llms_txt` descriptions for `heli` and `lift`.
-5. Implemented CUJ 3 track navigation via `render_flagship_track_hub` in `learn_narratives/mod.rs` and diversified Wave `35`–`43` records (`dive`..`sweep`) across distinct subsystems.
-6. Added unit and integration tests verifying all `55` records, track grouping, zero broken references, symlink rejection, and `gh-pages` link safety.
+5. Implemented CUJ 3 track navigation via `render_flagship_track_hub` in `learn_narratives/mod.rs` (`dcb46458e`) and diversified Wave `35`–`43` records (`dive`..`sweep`, `f7b400e50`) across distinct subsystems.
+6. Added unit and integration tests verifying all `57` records, track grouping, zero broken references, symlink rejection, and `gh-pages` link safety.
 
-### Phase 2: `Tantrh/shulni` (`49` Flagship + `6` Arcade — Implemented)
+### Phase 2: `Tantrh/shulni` (`50` Flagship + `6` Arcade — Implemented)
 
-Added `crates/sn-site/src/narratives/{mod,early,recent}.rs` (`bce33274`, `c35a038e`, extended to `49` flagship + `6` arcade through Wave `43` `slagsweep`). Renders `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `routes.rs`, and runs build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
+Added `crates/sn-site/src/narratives/{mod,early,recent}.rs` (`bce33274`, `c35a038e`, extended to `50` flagship + `6` arcade through Wave `44` `slagpush`). Renders `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `routes.rs` (`163399ce`), and runs build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
 
-### Phase 3: `Tantrh/prangri` (`49` Flagship + `6` Arcade — Implemented)
+### Phase 3: `Tantrh/prangri` (`50` Flagship + `6` Arcade — Implemented)
 
-Added `crates/pn-site/src/prangri/narratives/{mod,early,recent}.rs` (`37305e04`, `7e378983`, `49` flagship + `6` arcade through Wave `43` `prismsweep`). Renders `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `routes/arcade.rs`, and runs build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
+Added `crates/pn-site/src/prangri/narratives/` (`37305e04`, `7e378983`, `50` flagship + `6` arcade through Wave `44` `prismpush`, `594701f1`). Renders `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `routes/arcade.rs` (`3aff53ad`), and runs build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
 
-### Phase 4: `Tantrh/mandrh` (`49` Flagship + `6` Arcade — Implemented)
+### Phase 4: `Tantrh/mandrh` (`50` Flagship + `6` Arcade — Implemented)
 
-Added `crates/mn-site/src/narratives/{mod,early,recent}.rs` (`0470db4`, `4e57dfb`, extended through Wave `43` `sweep`). All three files stay under `800` lines, render `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `lib.rs`, and run build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
+Added `crates/mn-site/src/narratives/{mod,early,recent}.rs` (`0470db4`, `4e57dfb`, extended through Wave `44` `push`, `477dd0f`). All three files stay under `800` lines, diversify Wave `43`–`44` records (`5a0a9ad`), render `<aside class="card game-brief">`, CUJ 3 `render_flagship_track_hub` track navigation in `lib.rs` (`2a02680`), and run build-time `validate_game_narratives` checks against `principles/`, `specs/`, `adr/`, `crates/`, and `research/catalog.yaml`.
 
 ---
 
