@@ -1083,6 +1083,62 @@ impl AntigravityDeskState {
     }
 }
 
+/// Normalizes user-entered browser URLs, defaulting loopback hosts to `http://` and others to `https://`.
+pub(crate) fn normalize_browser_url_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return trimmed.to_owned();
+    }
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    let host_part = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+    let is_loopback = host_part == "localhost"
+        || host_part.ends_with(".localhost")
+        || host_part == "127.0.0.1"
+        || host_part == "::1";
+    if is_loopback {
+        format!("http://{trimmed}")
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+/// Extracts a normalized lowercase ASCII host from an `http://` or `https://` URL.
+pub(crate) fn extract_browser_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || srx_proto::is_invisible_format(c))
+    {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let raw_host = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() { None } else { Some(host) }
+}
+
 #[cfg(any(feature = "gpui-native", feature = "gpui-headless"))]
 mod gpui_views {
     use crate::daemon::{DesktopLiveAction, DesktopLiveResult};
@@ -1371,7 +1427,13 @@ mod gpui_views {
                                     crate::gpui::tokens::surface_divider_ref(self.shell.theme_ref(), chrome)
                                 }))
                                 .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .text_color(rgba8_to_gpui(
+                                    if self.browser_tool.url.is_empty() && !url_active {
+                                        chrome.fg_muted
+                                    } else {
+                                        chrome.fg_primary
+                                    },
+                                ))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let _ = this.focus_input(InputTarget::BrowserUrl);
@@ -1379,6 +1441,8 @@ mod gpui_views {
                                 }))
                                 .child(if url_active {
                                     format!("{}|", self.browser_tool.url)
+                                } else if self.browser_tool.url.is_empty() {
+                                    "https://example.com or http://127.0.0.1:3773".to_owned()
                                 } else {
                                     self.browser_tool.url.clone()
                                 }),
@@ -1753,6 +1817,48 @@ mod gpui_views {
                         .text_color(rgba8_to_gpui(chrome.fg_secondary))
                         .child(self.browser_tool.status.clone()),
                 )
+                .when_some(self.browser_tool.pending_allow_host.clone(), |el, host| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .p_2()
+                            .rounded(px(ctrl_r))
+                            .bg(rgba8_to_gpui(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8_to_gpui(chrome.accent_primary))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                    .child(format!(
+                                        "'{host}' requires explicit trust to open in Tier A Chromium."
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-browser-trust-host")
+                                    .debug_selector(|| "btn-browser-trust-host".to_owned())
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(inner_r))
+                                    .bg(rgba8_to_gpui(chrome.accent_primary))
+                                    .text_xs()
+                                    .text_color(rgba8_to_gpui(chrome.accent_on_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.browser_trust_pending_host_async();
+                                        cx.notify();
+                                    }))
+                                    .child(format!("Trust & Open {host}")),
+                            ),
+                    )
+                })
                 .when(
                     !self.browser_tool.design_overlay.active_modes().is_empty()
                         || self.browser_tool.last_sourcemap_target.is_some(),
@@ -2147,13 +2253,19 @@ mod gpui_views {
                 self.status_message = "TV Kiosk is read-only.".to_owned();
                 return;
             }
+            if !self.browser_tool.url.trim().is_empty() {
+                self.browser_navigate_active();
+                return;
+            }
             let Some(sd) = self.shell.daemon_state_dir() else {
                 self.browser_tool.status =
                     "Open failed or offline: daemon not attached.".to_owned();
                 self.status_message = "Browser open unavailable: daemon not attached.".to_owned();
                 return;
             };
-            self.browser_tool.status = "Opening isolated profile 'default'...".to_owned();
+            let _ = self.focus_input(InputTarget::BrowserUrl);
+            self.browser_tool.status =
+                "Opening isolated profile 'default'... Enter a URL and press Enter.".to_owned();
             self.status_message = "Opening browser profile...".to_owned();
             let _ = self.dispatch_bg_ipc(move || {
                 let client = crate::daemon::DesktopDaemonClient::new(sd);
@@ -2168,7 +2280,7 @@ mod gpui_views {
                     match result {
                         Ok(_) => {
                             view.browser_tool.status =
-                                "Opened isolated profile 'default'.".to_owned();
+                                "Profile 'default' ready. Enter a URL (e.g. http://127.0.0.1:3773 or https://example.com) and press Enter.".to_owned();
                             view.status_message = "Browser profile opened.".to_owned();
                         }
                         Err(e) => {
@@ -2187,58 +2299,81 @@ mod gpui_views {
                 self.status_message = "TV Kiosk is read-only.".to_owned();
                 return;
             }
-            let url = self.browser_tool.url.trim().to_owned();
-            if url.is_empty() {
+            let normalized = super::normalize_browser_url_input(&self.browser_tool.url);
+            if normalized.is_empty() {
+                let msg =
+                    "Enter a URL (e.g. http://127.0.0.1:3773 or https://example.com) and press Enter."
+                        .to_owned();
+                self.browser_tool.status = msg.clone();
+                self.status_message = msg;
+                let _ = self.focus_input(InputTarget::BrowserUrl);
                 return;
             }
-            let Some(sd) = self.shell.daemon_state_dir() else {
+            self.browser_tool.url = normalized.clone();
+            self.browser_tool.pending_allow_host = None;
+            if self.shell.daemon_state_dir().is_none() {
                 self.browser_tool.status = "Blocked or offline: daemon not attached.".to_owned();
                 self.status_message =
                     "Browser navigate unavailable: daemon not attached.".to_owned();
                 return;
+            }
+            self.browser_tool.status = format!("Opening {normalized} in Tier A Chromium...");
+            self.status_message = format!("Opening browser viewport at {normalized}...");
+            let _ = self.viewport_open_async(srx_proto::ViewportSessionOpenReq {
+                session_id: "browser-panel".to_owned(),
+                url: normalized,
+                width: Some(1280),
+                height: Some(720),
+                actor_role: Some("Operator".to_owned()),
+                surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+            });
+        }
+
+        pub(crate) fn browser_trust_pending_host_async(&mut self) -> bool {
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return false;
+            }
+            let Some(host) = self.browser_tool.pending_allow_host.clone() else {
+                return false;
             };
-            self.browser_tool.status = format!("Loading {url}...");
-            self.status_message = format!("Navigating browser to {url}...");
-            let _ = self.dispatch_bg_ipc(move || {
+            let Some(sd) = self.shell.daemon_state_dir() else {
+                self.browser_tool.status =
+                    "Allowlist update unavailable: daemon not attached.".to_owned();
+                self.status_message = self.browser_tool.status.clone();
+                return false;
+            };
+            let mut next_list = self.settings_desk.model.browser_allowlist.clone();
+            if !next_list.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+                next_list.push(host.clone());
+            }
+            let req = srx_proto::AntigravitySettingsUpdateReq {
+                browser_allowlist: Some(next_list),
+                project_scoped: false,
+                trusted_workspace: true,
+                ..srx_proto::AntigravitySettingsUpdateReq::default()
+            };
+            self.browser_tool.status = format!("Trusting '{host}' for Tier A Chromium...");
+            self.status_message = self.browser_tool.status.clone();
+            self.dispatch_bg_ipc(move || {
                 let client = crate::daemon::DesktopDaemonClient::new(sd);
-                let result = client.execute(DesktopLiveAction::BrowserNavigate(
-                    srx_proto::BrowserNavigateReq {
-                        profile: "default".to_owned(),
-                        url: url.clone(),
-                        elements: Vec::new(),
-                    },
-                ));
+                let result = client.update_settings(&req);
                 Box::new(move |view| {
                     match result {
-                        Ok(_) => {
-                            view.browser_tool.status = format!("Loaded {url}");
-                            view.status_message = format!("Browser navigated to {url}.");
-                            if let Some(session_id) = view
-                                .browser_tool
-                                .active_viewport
-                                .as_ref()
-                                .filter(|vp| vp.tier == srx_proto::ViewportTierDto::TierA)
-                                .map(|vp| vp.session_id.clone())
-                            {
-                                let _ = view.viewport_frame_pull_async(
-                                    srx_proto::ViewportFramePullReq {
-                                        session_id,
-                                        actor_role: Some("Operator".to_owned()),
-                                        surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
-                                    },
-                                );
-                                view.browser_snapshot_active();
-                            }
+                        Ok(dto) => {
+                            view.settings_desk.apply_settings_dto(&dto);
+                            view.browser_tool.pending_allow_host = None;
+                            view.browser_navigate_active();
                         }
-                        Err(e) => {
-                            view.browser_tool.status = format!("Blocked or offline: {e}");
-                            view.status_message = format!("Browser navigate failed: {e}");
+                        Err(err) => {
+                            view.browser_tool.status = format!("Allowlist update failed: {err}");
+                            view.status_message = view.browser_tool.status.clone();
                         }
                     }
                     view.mark_region_dirty(srx_kit::PartRegion::DiffDrawer);
                     view.mark_region_dirty(srx_kit::PartRegion::StatusBar);
                 })
-            });
+            })
         }
 
         pub(crate) fn browser_click_async(
@@ -2283,7 +2418,7 @@ mod gpui_views {
             })
         }
 
-        fn browser_snapshot_active(&mut self) {
+        pub(crate) fn browser_snapshot_active(&mut self) {
             let Some(sd) = self.shell.daemon_state_dir() else {
                 self.browser_tool.status =
                     "Snapshot failed or offline: daemon not attached.".to_owned();
@@ -2735,5 +2870,45 @@ mod tests {
         let _ = state.apply_chat_typeahead_top(&["foo.rs".to_owned()]);
         assert!(state.chat_composer.input.contains("@foo.rs"));
         Ok(())
+    }
+
+    #[test]
+    fn browser_url_normalization_and_host_extraction() {
+        assert_eq!(normalize_browser_url_input(""), "");
+        assert_eq!(normalize_browser_url_input("   "), "");
+        assert_eq!(
+            normalize_browser_url_input("example.com"),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_browser_url_input("localhost:3000"),
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            normalize_browser_url_input("127.0.0.1:3773/workspace"),
+            "http://127.0.0.1:3773/workspace"
+        );
+        assert_eq!(
+            normalize_browser_url_input("[::1]:3773/health"),
+            "http://[::1]:3773/health"
+        );
+        assert_eq!(
+            normalize_browser_url_input("feat-a1.localhost:8080"),
+            "http://feat-a1.localhost:8080"
+        );
+        assert_eq!(
+            normalize_browser_url_input("https://rust-lang.org"),
+            "https://rust-lang.org"
+        );
+        assert_eq!(
+            extract_browser_url_host("https://Docs.Example.COM:443/guide"),
+            Some("docs.example.com".to_owned())
+        );
+        assert_eq!(
+            extract_browser_url_host("http://[::1]:3773/workspace"),
+            Some("::1".to_owned())
+        );
+        assert_eq!(extract_browser_url_host("ftp://example.com"), None);
+        assert_eq!(extract_browser_url_host("https://user@example.com"), None);
     }
 }

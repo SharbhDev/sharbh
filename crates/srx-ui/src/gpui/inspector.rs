@@ -53,6 +53,7 @@ pub fn render_inspector(
             "diff",
             "Diff",
         ),
+        (srx_kit::ToolId::Browser, None, "globe", "Browser"),
         (
             srx_kit::ToolId::Review,
             Some(ReviewSubTab::Plan),
@@ -80,7 +81,6 @@ pub fn render_inspector(
         ),
         (srx_kit::ToolId::Plugins, None, "layers", "Plugins"),
         (srx_kit::ToolId::BlockStack, None, "layers", "BlockStack"),
-        (srx_kit::ToolId::Browser, None, "globe", "Browser"),
         (srx_kit::ToolId::Media, None, "image", "Media"),
     ];
 

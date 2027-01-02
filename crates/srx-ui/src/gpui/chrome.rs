@@ -531,6 +531,22 @@ pub fn render_titlebar(
                                     }),
                                 ))
                                 .child(canvas_tool_btn(
+                                    "btn-tool-browser",
+                                    "globe",
+                                    "Browser",
+                                    show_text_labels,
+                                    view.inspector_open
+                                        && view.active_drawer_tool == srx_kit::ToolId::Browser,
+                                    inner_r,
+                                    chrome,
+                                    cx.listener(|this, _, _, cx| {
+                                        let _ = this.open_tool(srx_kit::ToolId::Browser);
+                                        let _ = this
+                                            .focus_input(crate::gpui_app::InputTarget::BrowserUrl);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(canvas_tool_btn(
                                     "btn-tool-files",
                                     "folder",
                                     "Files",
@@ -759,6 +775,29 @@ pub fn render_titlebar(
                         border,
                         cx.listener(|this, _, _, cx| {
                             this.toggle_inspector(Some(srx_kit::ToolId::Review));
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .when(!kiosk && !narrow_bar, |el| {
+                    el.child(drawer_pill(
+                        "btn-browser-toggle",
+                        "globe",
+                        "Browser",
+                        view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned,
+                        view.inspector_open && view.active_drawer_tool == srx_kit::ToolId::Browser,
+                        pill_r,
+                        dm.row_px as f32,
+                        dm.row_py as f32,
+                        chrome,
+                        border,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_inspector(Some(srx_kit::ToolId::Browser));
+                            if this.inspector_open
+                                && this.active_drawer_tool == srx_kit::ToolId::Browser
+                            {
+                                let _ = this.focus_input(crate::gpui_app::InputTarget::BrowserUrl);
+                            }
                             cx.notify();
                         }),
                     ))

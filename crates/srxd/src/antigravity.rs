@@ -1037,7 +1037,7 @@ fn extract_url_host(url: &str) -> Option<String> {
     validate_browser_url_host(url).ok()
 }
 
-fn is_host_allowlisted(host: &str, allowlist: &[String]) -> bool {
+pub(crate) fn is_host_allowlisted(host: &str, allowlist: &[String]) -> bool {
     if allowlist.is_empty() {
         return true;
     }

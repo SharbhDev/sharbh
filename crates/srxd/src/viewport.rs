@@ -243,6 +243,25 @@ fn validate_session_id(raw: &str) -> Result<String, DaemonError> {
     Ok(raw.to_owned())
 }
 
+fn extract_origin_host(origin: &str) -> &str {
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .unwrap_or(origin);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let raw_host = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    raw_host.trim_end_matches('.')
+}
+
+fn is_loopback_viewport_host(host: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost") || lower == "127.0.0.1" || lower == "::1"
+}
+
 fn normalize_origin_and_check_vault(url: &str) -> Result<String, DaemonError> {
     let trimmed = url.trim();
     if trimmed.is_empty()
@@ -270,12 +289,7 @@ fn normalize_origin_and_check_vault(url: &str) -> Result<String, DaemonError> {
             "viewport URL authority is empty or contains userinfo".to_owned(),
         ));
     }
-    let host_only = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let host_only = extract_origin_host(trimmed).to_ascii_lowercase();
     if host_only.is_empty() {
         return Err(DaemonError::BadRequest(
             "viewport URL host is empty".to_owned(),
@@ -649,6 +663,16 @@ impl DaemonRuntime {
             )));
         }
         let ts = now_ns();
+        let host_only = extract_origin_host(&origin);
+        let settings_allowlisted = self
+            .ag_settings
+            .lock()
+            .map(|s| {
+                !s.browser_allowlist.is_empty()
+                    && crate::antigravity::is_host_allowlisted(host_only, &s.browser_allowlist)
+            })
+            .unwrap_or(false);
+        let loopback_allowlisted = is_loopback_viewport_host(host_only);
         let (allowlisted, tier, mandrh_ok) = {
             let mut reg = self
                 .viewport_sessions
@@ -656,7 +680,9 @@ impl DaemonRuntime {
                 .map_err(|_| DaemonError::Io("viewport_sessions lock poisoned".to_owned()))?;
             reg.reap_idle(ts);
             let html_allowlisted = reg.html_allowlist.contains(&origin);
-            let tier_a_allowlisted = reg.tier_a_allowlist.contains(&origin);
+            let tier_a_allowlisted = reg.tier_a_allowlist.contains(&origin)
+                || loopback_allowlisted
+                || settings_allowlisted;
             let allowlisted = html_allowlisted || tier_a_allowlisted;
             let tier = if html_allowlisted {
                 ViewportTierDto::Html
@@ -1750,5 +1776,190 @@ mod tests {
         assert!(large.png_bytes.is_none());
         let encoded = serde_json::to_vec(&large).unwrap_or_default();
         assert!(encoded.len() <= srx_proto::INLINE_PAYLOAD_CAP - 1024);
+    }
+
+    #[test]
+    fn extract_origin_host_and_loopback_viewport_allowlist_helpers() {
+        assert_eq!(extract_origin_host("http://127.0.0.1:8080"), "127.0.0.1");
+        assert_eq!(
+            extract_origin_host("http://localhost:3000/app"),
+            "localhost"
+        );
+        assert_eq!(extract_origin_host("http://[::1]:3773"), "::1");
+        assert_eq!(
+            extract_origin_host("https://docs.example.com:443/"),
+            "docs.example.com"
+        );
+        assert_eq!(
+            normalize_origin_and_check_vault("http://[::1]:3773/workspace").ok(),
+            Some("http://[::1]:3773".to_owned())
+        );
+        assert!(is_loopback_viewport_host("127.0.0.1"));
+        assert!(is_loopback_viewport_host("localhost"));
+        assert!(is_loopback_viewport_host("feat-abc.localhost"));
+        assert!(is_loopback_viewport_host("::1"));
+        assert!(!is_loopback_viewport_host("example.com"));
+        assert!(!is_loopback_viewport_host("notlocalhost"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn viewport_open_allows_loopback_and_settings_allowlist_but_fails_closed_for_unlisted_and_vault()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let short_id = &uuid::Uuid::now_v7().simple().to_string()[..12];
+        let base = std::env::temp_dir().join(format!("srx-vpa-{short_id}"));
+        let state_dir = base.join("s");
+        let ws_dir = base.join("w");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::create_dir_all(&ws_dir)?;
+        let sock_path = state_dir.join("srx-webview.sock");
+        let listener = UnixListener::bind(&sock_path)?;
+
+        let server = std::thread::spawn(move || {
+            let mut handled = 0usize;
+            for _ in 0..32 {
+                if handled >= 8 {
+                    break;
+                }
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = BufReader::new(cloned);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: serde_json::Value =
+                    serde_json::from_str(line.trim()).unwrap_or(serde_json::Value::Null);
+                let resp = match req.get("op").and_then(serde_json::Value::as_str) {
+                    Some("TierAViewportOpen") => serde_json::json!({
+                        "ok": true,
+                        "payload": {
+                            "session_id": req.get("session_id").cloned().unwrap_or_default(),
+                            "origin": req.get("url").cloned().unwrap_or_default(),
+                            "width": 1280,
+                            "height": 720,
+                            "transport": "cdp-pipe"
+                        }
+                    }),
+                    Some("TierAViewportClose") => serde_json::json!({
+                        "ok": true,
+                        "payload": { "closed": true }
+                    }),
+                    other => panic!("unexpected op: {other:?}"),
+                };
+                let _ = stream.write_all(format!("{resp}\n").as_bytes());
+                let _ = stream.flush();
+                handled += 1;
+            }
+        });
+
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state_dir, ws_dir))?;
+
+        // 1. Empty browser_allowlist must NOT allow unlisted public origins.
+        let unlisted_err = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "unlisted-1".to_owned(),
+            url: "https://untrusted.example.invalid/".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        });
+        assert!(
+            matches!(unlisted_err, Err(DaemonError::Policy(ref m)) if m.contains("Tier B refused")),
+            "expected Tier B refusal for unlisted origin, got: {unlisted_err:?}"
+        );
+
+        // 2. Loopback origins open directly in Tier A without SRX_TIER_A_ALLOWLIST.
+        let lb_ip = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "lb-ip".to_owned(),
+            url: "http://127.0.0.1:8080/workspace".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+        assert_eq!(lb_ip.tier, ViewportTierDto::TierA);
+        let _ = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "lb-ip".to_owned(),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+
+        let lb_host = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "lb-host".to_owned(),
+            url: "http://localhost:3000/".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+        assert_eq!(lb_host.tier, ViewportTierDto::TierA);
+        let _ = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "lb-host".to_owned(),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+
+        // 3. Operator-trusted browser_allowlist routes exact and subdomain hosts to Tier A.
+        rt.ag_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .browser_allowlist = vec!["example.com".to_owned(), "1password.com".to_owned()];
+
+        let exact = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "allow-exact".to_owned(),
+            url: "https://example.com/".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+        assert_eq!(exact.tier, ViewportTierDto::TierA);
+        let _ = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "allow-exact".to_owned(),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+
+        let sub = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "allow-sub".to_owned(),
+            url: "https://docs.example.com/guide".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+        assert_eq!(sub.tier, ViewportTierDto::TierA);
+        let _ = rt.handle_viewport_session_close(&ViewportSessionCloseReq {
+            session_id: "allow-sub".to_owned(),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        })?;
+
+        // 4. Vault domains remain blocked even if present in browser_allowlist.
+        let vault_err = rt.handle_viewport_session_open(&ViewportSessionOpenReq {
+            session_id: "vault-1".to_owned(),
+            url: "https://1password.com/".to_owned(),
+            width: Some(1280),
+            height: Some(720),
+            actor_role: Some("Operator".to_owned()),
+            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+        });
+        assert!(
+            matches!(vault_err, Err(DaemonError::Policy(ref m)) if m.contains("vault domain")),
+            "expected vault refusal, got: {vault_err:?}"
+        );
+
+        let _ = server.join();
+        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }

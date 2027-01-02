@@ -6889,6 +6889,27 @@ fn active_viewport_image_clears_on_close_and_absent_frame() {
 }
 
 #[test]
+fn browser_empty_url_prompts_and_focuses_input_and_keeps_pending_allow_host() {
+    let mut browser = crate::gpui::state::DesktopBrowserToolState {
+        pending_allow_host: Some("example.com".to_owned()),
+        ..Default::default()
+    };
+    browser.clear_active_viewport();
+    assert_eq!(browser.pending_allow_host.as_deref(), Some("example.com"));
+
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+    view.browser_tool.url = "   ".to_owned();
+    view.browser_navigate_active();
+    assert_eq!(view.active_input, InputTarget::BrowserUrl);
+    assert!(view.browser_tool.status.contains("Enter a URL"));
+
+    view.browser_tool.url = "127.0.0.1:3773".to_owned();
+    view.browser_navigate_active();
+    assert_eq!(view.browser_tool.url, "http://127.0.0.1:3773");
+    assert!(view.browser_tool.status.contains("daemon not attached"));
+}
+
+#[test]
 fn gpui_sublime_wave5h_multicursor_edit_selection_tab_snippet_and_palette() {
     let dir = std::env::temp_dir().join(format!("srx-ui-sublime-w5h-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

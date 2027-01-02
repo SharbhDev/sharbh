@@ -552,6 +552,7 @@ pub struct DesktopBrowserToolState {
     pub active_viewport_png_bytes: usize,
     pub active_viewport_image: Option<std::sync::Arc<gpui::RenderImage>>,
     pub active_viewport_image_dims: Option<(u32, u32)>,
+    pub pending_allow_host: Option<String>,
 }
 
 impl Default for DesktopBrowserToolState {
@@ -571,6 +572,7 @@ impl Default for DesktopBrowserToolState {
             active_viewport_png_bytes: 0,
             active_viewport_image: None,
             active_viewport_image_dims: None,
+            pending_allow_host: None,
         }
     }
 }

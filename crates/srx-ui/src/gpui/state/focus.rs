@@ -347,6 +347,18 @@ impl SharbhDesktopView {
 
     /// Closes the active isolated browser profile off the UI thread (`CMD_BROWSER_CLOSE`).
     pub fn browser_close_async(&mut self) -> bool {
+        if let Some(session_id) = self
+            .browser_tool
+            .active_viewport
+            .as_ref()
+            .map(|vp| vp.session_id.clone())
+        {
+            let _ = self.viewport_close_async(srx_proto::ViewportSessionCloseReq {
+                session_id,
+                actor_role: Some("Operator".to_owned()),
+                surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+            });
+        }
         let Some(dir) = self.shell.daemon_state_dir() else {
             self.status_message = "Browser close unavailable: daemon not attached.".to_owned();
             return false;
@@ -739,12 +751,15 @@ impl SharbhDesktopView {
         let Some(dir) = self.ensure_viewport_allowed_and_dir("open") else {
             return false;
         };
+        let requested_url = req.url.clone();
         self.dispatch_bg_ipc(move || {
             let result = crate::daemon::UiDaemonBridge::new(dir).viewport_open(&req);
             Box::new(move |view| {
                 match result {
                     Ok(dto) => {
                         let st = Self::format_viewport_state(&dto.state);
+                        let sid = dto.session_id.clone();
+                        view.browser_tool.pending_allow_host = None;
                         view.browser_tool.status = format!(
                             "Viewport '{}' {} {}x{} ({st})",
                             dto.session_id,
@@ -755,8 +770,17 @@ impl SharbhDesktopView {
                         view.browser_tool.clear_active_viewport();
                         view.browser_tool.active_viewport = Some(dto);
                         view.status_message = view.browser_tool.status.clone();
+                        let _ = view.viewport_frame_pull_async(srx_proto::ViewportFramePullReq {
+                            session_id: sid,
+                            actor_role: Some("Operator".to_owned()),
+                            surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+                        });
                     }
                     Err(err) => {
+                        if err.to_string().contains("Tier B refused") {
+                            view.browser_tool.pending_allow_host =
+                                crate::antigravity::extract_browser_url_host(&requested_url);
+                        }
                         view.browser_tool.status = format!("Viewport open failed: {err}");
                         view.status_message = view.browser_tool.status.clone();
                     }
@@ -800,8 +824,12 @@ impl SharbhDesktopView {
                             tiles,
                             png_len
                         );
+                        let is_tier_a = resp.session.tier == srx_proto::ViewportTierDto::TierA;
                         view.browser_tool.active_viewport = Some(resp.session);
                         view.status_message = view.browser_tool.status.clone();
+                        if is_tier_a {
+                            view.browser_snapshot_active();
+                        }
                     }
                     Err(err) => {
                         view.browser_tool.status = format!("Viewport pull failed: {err}");
@@ -829,8 +857,12 @@ impl SharbhDesktopView {
                             "Viewport '{}' input '{}' ({st}).",
                             resp.session.session_id, resp.accepted_kind
                         );
+                        let is_tier_a = resp.session.tier == srx_proto::ViewportTierDto::TierA;
                         view.browser_tool.active_viewport = Some(resp.session);
                         view.status_message = view.browser_tool.status.clone();
+                        if is_tier_a {
+                            view.browser_snapshot_active();
+                        }
                     }
                     Err(err) => {
                         view.browser_tool.status = format!("Viewport input failed: {err}");
