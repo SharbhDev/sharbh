@@ -739,6 +739,7 @@ pub fn parse_local_cargo_lock_checksums(path: &Path) -> Result<BTreeSet<String>,
             && let Some(hex) = rest.strip_suffix('"')
             && hex.len() == 64
             && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && hex.bytes().any(|b| b != b'0')
         {
             set.insert(hex.to_ascii_lowercase());
         }
@@ -834,8 +835,11 @@ fn now_ns() -> i64 {
         .unwrap_or(1)
 }
 
+const MAX_AIRGAP_PATH_BYTES: usize = 4_096;
+
 fn is_invisible_or_control(c: char) -> bool {
-    srx_proto::is_invisible_or_control(c) || matches!(c, '\u{FE00}'..='\u{FE0F}')
+    srx_proto::is_invisible_or_control(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
@@ -881,6 +885,14 @@ fn validate_frontier_cli_path(path: &Path, reject_parent_dir: bool) -> Result<()
     if raw.trim().is_empty() {
         return Err("frontier path must not be empty".to_owned());
     }
+    if raw.trim_start().starts_with('-') {
+        return Err("frontier path must not start with '-'".to_owned());
+    }
+    if raw.len() > MAX_AIRGAP_PATH_BYTES {
+        return Err(format!(
+            "frontier path exceeds maximum length ({MAX_AIRGAP_PATH_BYTES} bytes)"
+        ));
+    }
     if raw
         .chars()
         .any(|c| is_invisible_or_control(c) || crate::audit::is_unsafe_path_char(c))
@@ -901,6 +913,14 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
     let lossy = path.to_string_lossy();
     if path.as_os_str().is_empty() || lossy.trim().is_empty() {
         return Err(format!("{label} must not be empty"));
+    }
+    if lossy.trim_start().starts_with('-') {
+        return Err(format!("{label} must not start with '-'"));
+    }
+    if lossy.len() > MAX_AIRGAP_PATH_BYTES {
+        return Err(format!(
+            "{label} exceeds maximum path length ({MAX_AIRGAP_PATH_BYTES} bytes)"
+        ));
     }
     if lossy.chars().any(is_invisible_or_control) {
         return Err(format!("{label} contains control or invisible characters"));
@@ -3367,5 +3387,41 @@ mod tests {
             );
         }
         assert!(validate_clean_path(Path::new("dir/console-01"), "test").is_ok());
+    }
+
+    #[test]
+    fn airgap_path_validators_and_lock_checksums_fail_closed_on_dash_oversize_vs_and_zero_hash()
+    -> Result<(), String> {
+        let oversized = format!("/tmp/{}", "a".repeat(MAX_AIRGAP_PATH_BYTES));
+        for bad in ["-out", "  --in", "/tmp/vs\u{E0100}dir", oversized.as_str()] {
+            assert!(
+                validate_frontier_cli_path(Path::new(bad), true).is_err(),
+                "expected frontier output rejection for {bad:?}"
+            );
+            assert!(
+                validate_frontier_cli_path(Path::new(bad), false).is_err(),
+                "expected frontier input rejection for {bad:?}"
+            );
+            assert!(
+                validate_clean_path(Path::new(bad), "test").is_err(),
+                "expected validate_clean_path rejection for {bad:?}"
+            );
+        }
+
+        let base = temp_dir("lock-zero-hash");
+        let lock_path = base.join("Cargo.lock");
+        let zero = "0".repeat(64);
+        let valid = "a".repeat(64);
+        fs::write(
+            &lock_path,
+            format!("checksum = \"{zero}\"\nchecksum = \"{valid}\"\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        let parsed = parse_local_cargo_lock_checksums(&lock_path)?;
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.contains(&valid));
+        assert!(!parsed.contains(&zero));
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }
