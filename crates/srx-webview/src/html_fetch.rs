@@ -318,6 +318,12 @@ fn build_get_request(
     let scheme = scheme_of(url)?;
     let path = url_path_and_query(url)?;
     let default_port = if scheme == "https" { 443 } else { 80 };
+    // RFC 9110 section 7.2 and RFC 3986 section 3.2.2: an IPv6 literal keeps its brackets.
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
     let host_header = if port == default_port {
         host
     } else {
@@ -673,6 +679,28 @@ mod tests {
     #[test]
     fn resolve_redirect_rejects_control_chars() {
         assert!(resolve_redirect_url("https://docs.example.com/", "/x\u{202E}").is_err());
+    }
+
+    #[test]
+    fn get_request_host_header_keeps_ipv6_brackets() {
+        for (url, want) in [
+            (
+                "http://[2001:db8::1]:8080/x",
+                "\r\nHost: [2001:db8::1]:8080\r\n",
+            ),
+            ("http://[2001:db8::1]/x", "\r\nHost: [2001:db8::1]\r\n"),
+            ("https://[2001:db8::1]:443/x", "\r\nHost: [2001:db8::1]\r\n"),
+            (
+                "https://docs.example.com:8443/x",
+                "\r\nHost: docs.example.com:8443\r\n",
+            ),
+            ("http://127.0.0.1/x", "\r\nHost: 127.0.0.1\r\n"),
+        ] {
+            let req = build_get_request(url, None, "SharbhHtml/0.0.1")
+                .unwrap_or_else(|e| panic!("{url}: {e}"));
+            let text = String::from_utf8(req).unwrap_or_else(|e| panic!("{url}: {e}"));
+            assert!(text.contains(want), "{url}: {text:?}");
+        }
     }
 
     #[test]
