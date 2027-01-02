@@ -1892,6 +1892,75 @@ impl WorkspaceSettingsModel {
     }
 }
 
+/// Maps a [`WorkspaceSettingsModel`] search entry label to its canonical `.srx/config.toml` key.
+///
+/// Unmapped entries return `""` so [`setting_sync_scope`] fails closed to
+/// [`srx_proto::ConfigSyncScope::LocalOnly`].
+pub fn setting_config_key(section: SettingsSection, label: &str) -> &'static str {
+    match (section, label) {
+        (SettingsSection::Preferences, "Theme") => "surface.theme",
+        (SettingsSection::Preferences, "Notifications") => "ui.notifications",
+        (SettingsSection::Preferences, "Work Mode") => "ui.work_mode",
+        (SettingsSection::Preferences, "Browser Tab Muted") => "ui.browser_tab_muted",
+        (SettingsSection::Preferences, "Roam Start App") => "ui.roam_start_app",
+        (SettingsSection::Preferences, "Roam Transcript Detail Level") => {
+            "ui.roam_transcript_detail_level"
+        }
+        (SettingsSection::Preferences, "Roam Text Zoom Percent") => "ui.roam_text_zoom_pct",
+        (SettingsSection::Preferences, "Roam Show All Things") => "ui.roam_show_all_things",
+        (SettingsSection::Preferences, "Roam Place Inherit Default") => {
+            "ui.roam_place_inherit_default"
+        }
+        (SettingsSection::Preferences, "Roam Canvas Follow Peer View") => {
+            "ui.roam_canvas_follow_enabled"
+        }
+        (SettingsSection::Preferences, "Roam Onboarding Completed") => {
+            "ui.roam_onboarding_completed"
+        }
+        (SettingsSection::Agent, "Prompt Delivery Mode") => "agent.followup_mode",
+        (SettingsSection::Agent, "Permission Preset") => "security.autonomy",
+        (SettingsSection::Agent, "Non-Workspace File Access") => {
+            "security.non_workspace_file_access"
+        }
+        (SettingsSection::Agent, "Internet Access Policy") => "security.egress",
+        (SettingsSection::Agent, "Browser Allowlist") => "security.browser_allowlist",
+        (SettingsSection::Agent, "Block Untrusted t3.json Hooks") => {
+            "security.t3_untrusted_hooks_blocked"
+        }
+        (SettingsSection::Agent, "Roam Agent-to-Agent (A2A)") => "security.roam_a2a_enabled",
+        (SettingsSection::Agent, "Roam Widgets Sandbox Only") => {
+            "security.roam_widgets_sandbox_only"
+        }
+        (SettingsSection::Agent, "Terminal Sandbox") => "sandbox.tier",
+        (SettingsSection::System, "Require Approval For New Devices") => {
+            "security.require_approval_for_new_devices"
+        }
+        (SettingsSection::System, "Control-Plane Port") => "daemon.control_plane_port",
+        (SettingsSection::System, "Control-Plane Port Offset") => {
+            "daemon.control_plane_port_offset"
+        }
+        (SettingsSection::System, "Keep Computer Awake") => "host.keep_awake",
+        (SettingsSection::System, "Roam Public Host Allowlist") => "remote.roam_public_hosts",
+        (SettingsSection::System, "Roam Backup Target") => "paths.roam_backup_target",
+        _ => "",
+    }
+}
+
+/// Classifies a settings UI row into its fail-closed [`srx_proto::ConfigSyncScope`].
+pub fn setting_sync_scope(section: SettingsSection, label: &str) -> srx_proto::ConfigSyncScope {
+    srx_proto::classify_config_sync_scope(setting_config_key(section, label))
+}
+
+/// Returns a short display badge describing a [`srx_proto::ConfigSyncScope`].
+pub const fn sync_scope_badge(scope: srx_proto::ConfigSyncScope) -> &'static str {
+    match scope {
+        srx_proto::ConfigSyncScope::AppearanceWallboard => "Sync: Wallboard (Vault 0)",
+        srx_proto::ConfigSyncScope::Workspace => "Sync: Workspace (Vault 1)",
+        srx_proto::ConfigSyncScope::LocalOnly => "Local Only",
+        srx_proto::ConfigSyncScope::SensitiveVault => "Sensitive Vault (ADR-0027)",
+    }
+}
+
 /// Attached file or image digest displayed inside the ADE chat composer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaAttachment {
@@ -1944,6 +2013,50 @@ impl Default for ChatComposerState {
 #[cfg(test)]
 mod antigravity_kit_tests {
     use super::*;
+
+    #[test]
+    fn setting_sync_scope_maps_all_four_tiers_and_fails_closed() {
+        assert_eq!(
+            setting_sync_scope(SettingsSection::Preferences, "Theme"),
+            srx_proto::ConfigSyncScope::AppearanceWallboard
+        );
+        assert_eq!(
+            setting_sync_scope(SettingsSection::Agent, "Prompt Delivery Mode"),
+            srx_proto::ConfigSyncScope::Workspace
+        );
+        assert_eq!(
+            setting_sync_scope(SettingsSection::Agent, "Terminal Sandbox"),
+            srx_proto::ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            setting_sync_scope(SettingsSection::Agent, "Permission Preset"),
+            srx_proto::ConfigSyncScope::SensitiveVault
+        );
+        assert_eq!(
+            setting_sync_scope(SettingsSection::System, "Control-Plane Port"),
+            srx_proto::ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            setting_sync_scope(SettingsSection::Preferences, "Unknown Setting"),
+            srx_proto::ConfigSyncScope::LocalOnly
+        );
+        assert_eq!(
+            sync_scope_badge(srx_proto::ConfigSyncScope::AppearanceWallboard),
+            "Sync: Wallboard (Vault 0)"
+        );
+        assert_eq!(
+            sync_scope_badge(srx_proto::ConfigSyncScope::Workspace),
+            "Sync: Workspace (Vault 1)"
+        );
+        assert_eq!(
+            sync_scope_badge(srx_proto::ConfigSyncScope::LocalOnly),
+            "Local Only"
+        );
+        assert_eq!(
+            sync_scope_badge(srx_proto::ConfigSyncScope::SensitiveVault),
+            "Sensitive Vault (ADR-0027)"
+        );
+    }
 
     #[test]
     fn untrusted_project_override_only_tightens() {

@@ -576,8 +576,8 @@ pub use types::{
     ThreadCardKind, UNIFIED_MAX_DIFF_BYTES, UiStateStore, UndoToast, VirtualDiffProjection,
     VirtualDiffRow, VirtualDiffRowKind, WEB_GPU_REINIT_BUDGET_MS, WebGpuFailoverState,
     WebGpuFallbackReason, WebRenderBackend, WorkspaceMode, WorkspaceSettingsModel,
-    classify_hunk_risk, format_ambient_usage_badge, parse_swarm_slash_command,
-    standardized_risk_label,
+    classify_hunk_risk, format_ambient_usage_badge, parse_swarm_slash_command, setting_config_key,
+    setting_sync_scope, standardized_risk_label, sync_scope_badge,
 };
 #[cfg(feature = "editor")]
 pub use vscode_import::{

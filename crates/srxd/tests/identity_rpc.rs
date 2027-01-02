@@ -2047,3 +2047,101 @@ fn identity_rpcs_never_brick_append_only_id_log_and_enforce_bounds()
     let _ = fs::remove_dir_all(&workspace);
     Ok(())
 }
+
+#[test]
+fn route_config_toml_for_vault_sync_enforces_airgap_tv_kiosk_and_secret_blocks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let state_dir = temp_dir("config-route");
+    let workspace = temp_dir("config-route-ws");
+    let mut rt = DaemonRuntime::open(DaemonConfig::zero_config(
+        state_dir.clone(),
+        workspace.clone(),
+    ))?;
+    let sample_toml = r#"
+[surface]
+theme = "aranya-dark"
+[ui]
+banner = "ghp_1234567890abcdef1234567890abcdef1234"
+[agent]
+compact_buffer = 8192
+[sandbox]
+tier = "tier2"
+[secrets]
+token = "should-not-sync"
+"#;
+
+    // AirgapLocal fails closed.
+    assert_eq!(
+        rt.route_config_toml_for_vault_sync(None, SurfaceKind::DesktopGui, false, sample_toml),
+        Err(IdentityFailureCode::AirgapBlocked)
+    );
+
+    rt.axes.egress = EgressTier::LanVpnMesh;
+    let desk_plan = rt
+        .route_config_toml_for_vault_sync(None, SurfaceKind::DesktopGui, true, sample_toml)
+        .map_err(|c| format!("unexpected desktop rejection: {c:?}"))?;
+    assert_eq!(
+        desk_plan
+            .appearance_wallboard
+            .get("surface.theme")
+            .map(String::as_str),
+        Some("aranya-dark")
+    );
+    assert!(!desk_plan.appearance_wallboard.contains_key("ui.banner"));
+    assert_eq!(
+        desk_plan
+            .workspace
+            .get("agent.compact_buffer")
+            .map(String::as_str),
+        Some("8192")
+    );
+    assert_eq!(desk_plan.blocked_local, vec!["sandbox.tier"]);
+    assert_eq!(
+        desk_plan.blocked_sensitive,
+        vec!["secrets.token", "ui.banner"]
+    );
+
+    // TvKiosk read receives only AppearanceWallboard (Vault 0).
+    let tv_plan = rt
+        .route_config_toml_for_vault_sync(None, SurfaceKind::TvKiosk, false, sample_toml)
+        .map_err(|c| format!("unexpected tv read rejection: {c:?}"))?;
+    assert!(tv_plan.appearance_wallboard.contains_key("surface.theme"));
+    assert!(tv_plan.workspace.is_empty());
+
+    // TvKiosk write and Workspace reads fail closed.
+    assert_eq!(
+        rt.route_config_toml_for_vault_sync(None, SurfaceKind::TvKiosk, true, sample_toml),
+        Err(IdentityFailureCode::TvWriteRejected)
+    );
+    assert_eq!(
+        rt.route_config_toml_for_vault_sync(
+            Some(srx_proto::VaultId::Workspace),
+            SurfaceKind::TvKiosk,
+            false,
+            sample_toml,
+        ),
+        Err(IdentityFailureCode::TvWriteRejected)
+    );
+
+    // ADR-0027 sensitive vaults fail closed.
+    for sensitive in [
+        srx_proto::VaultId::SecurityPolicy,
+        srx_proto::VaultId::Secrets,
+        srx_proto::VaultId::HistoryMemory,
+    ] {
+        assert_eq!(
+            rt.route_config_toml_for_vault_sync(
+                Some(sensitive),
+                SurfaceKind::DesktopGui,
+                false,
+                sample_toml,
+            ),
+            Err(IdentityFailureCode::SecretLeakBlocked)
+        );
+    }
+
+    drop(rt);
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&workspace);
+    Ok(())
+}

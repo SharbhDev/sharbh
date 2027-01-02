@@ -159,6 +159,15 @@ Classify each `.srx/config.toml` key into one explicit `sync_scope` before cross
 | **`VaultId::Workspace`** | `[agent].compact_buffer`, `[agent].followup_mode`, and `[pty].clipboard_read` | Non-`TvKiosk` user devices only | Reject writes and reads from `TvKiosk`. |
 | **`ADR-0027` Sensitive Vaults** | `VaultId::SecurityPolicy`, `VaultId::Secrets`, and `VaultId::HistoryMemory` | Non-`TvKiosk` user devices with step-up | Governed strictly by [ADR-0027](../adr/0027-vaults.md); never auto-sync from plain `.srx/config.toml`. |
 
+Implementation across crates enforces these four rules fail closed:
+
+* **`srx-proto`:** Defines `ConfigSyncScope` and `classify_config_sync_scope`. Unknown, malformed, invisible-character, or oversized keys map to `LocalOnly`.
+* **`srx-kernel`:** Defines `RoutedConfigSyncPlan` and `partition_config_toml_for_vault_sync`. Secret-bearing values escalate through `LinearSecretMatcher` into `blocked_sensitive`. Blocked values do not persist.
+* **`srx-kernel::collab` and `srx-collab`:** Provide `validate_config_sync_key_for_vault`, `seal_routed_config_vault_snapshot`, `open_routed_config_vault_snapshot`, and `LocalCrdtStore::apply_routed_config_plan`.
+* **`srxd`:** `DaemonRuntime::route_config_toml_for_vault_sync` checks egress tier, `TvKiosk` surface rules, `Cedar` vault policies, and secret filters. Audit logs store key counts only.
+* **`srx-kit` and `srx-ui`:** Map settings rows to canonical keys, show scope badges, and enforce read-only Vault `0` access on `TvKiosk`.
+* **`srx` CLI:** `srx config inspect --sync-scopes` prints key classifications. `srx id sync --config <path>` validates partitions and rejects sensitive vault targets.
+
 ---
 
 ## Cross-Surface Keybindings and Ergonomic Shortcuts

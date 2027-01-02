@@ -20207,3 +20207,52 @@ fn terminal_alt_keystroke_encodes_meta_sequences() {
         Some("\x1bf")
     );
 }
+
+#[test]
+fn settings_sync_scope_badges_and_tv_kiosk_surface_guard() {
+    use srx_kit::{SettingsSection, setting_sync_scope, sync_scope_badge};
+    use srx_proto::ConfigSyncScope;
+
+    assert_eq!(
+        setting_sync_scope(SettingsSection::Preferences, "Theme"),
+        ConfigSyncScope::AppearanceWallboard
+    );
+    assert_eq!(
+        sync_scope_badge(ConfigSyncScope::AppearanceWallboard),
+        "Sync: Wallboard (Vault 0)"
+    );
+    assert_eq!(
+        setting_sync_scope(SettingsSection::Agent, "Prompt Delivery Mode"),
+        ConfigSyncScope::Workspace
+    );
+    assert_eq!(
+        sync_scope_badge(ConfigSyncScope::Workspace),
+        "Sync: Workspace (Vault 1)"
+    );
+    assert_eq!(
+        setting_sync_scope(SettingsSection::Agent, "Terminal Sandbox"),
+        ConfigSyncScope::LocalOnly
+    );
+    assert_eq!(sync_scope_badge(ConfigSyncScope::LocalOnly), "Local Only");
+    assert_eq!(
+        setting_sync_scope(SettingsSection::Agent, "Permission Preset"),
+        ConfigSyncScope::SensitiveVault
+    );
+    assert_eq!(
+        sync_scope_badge(ConfigSyncScope::SensitiveVault),
+        "Sensitive Vault (ADR-0027)"
+    );
+
+    let desk = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    assert!(desk.can_sync_config_key_on_current_surface("surface.theme", true));
+    assert!(desk.can_sync_config_key_on_current_surface("agent.followup_mode", true));
+    assert!(!desk.can_sync_config_key_on_current_surface("sandbox.tier", false));
+    assert!(!desk.can_sync_config_key_on_current_surface("secrets.token", false));
+
+    let tv = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert!(tv.can_sync_config_key_on_current_surface("surface.theme", false));
+    assert!(!tv.can_sync_config_key_on_current_surface("surface.theme", true));
+    assert!(!tv.can_sync_config_key_on_current_surface("agent.followup_mode", false));
+    assert!(!tv.can_sync_config_key_on_current_surface("sandbox.tier", false));
+    assert!(!tv.can_sync_config_key_on_current_surface("secrets.token", false));
+}

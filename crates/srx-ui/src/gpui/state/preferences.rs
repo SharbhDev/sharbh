@@ -32,6 +32,29 @@ impl SharbhDesktopView {
         self.effective_density().metrics
     }
 
+    /// Classifies one dotted config key into its fail-closed [`srx_proto::ConfigSyncScope`].
+    #[must_use]
+    pub fn setting_sync_scope_for_key(&self, dotted_key: &str) -> srx_proto::ConfigSyncScope {
+        srx_proto::classify_config_sync_scope(dotted_key)
+    }
+
+    /// Reports whether `dotted_key` can sync on the active surface (`TvKiosk` is read-only Vault 0).
+    #[must_use]
+    pub fn can_sync_config_key_on_current_surface(
+        &self,
+        dotted_key: &str,
+        write_intent: bool,
+    ) -> bool {
+        let scope = self.setting_sync_scope_for_key(dotted_key);
+        if !scope.allows_auto_sync() {
+            return false;
+        }
+        if self.shell.is_kiosk_tv() {
+            return !write_intent && scope.allows_tv_kiosk();
+        }
+        true
+    }
+
     /// Updates [`srx_kit::density::UiDensity`], persists `[surface].density`, and marks layout dirty.
     pub fn set_ui_density(
         &mut self,

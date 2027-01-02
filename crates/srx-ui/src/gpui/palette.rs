@@ -428,6 +428,7 @@ pub fn render_settings(
             );
         } else {
             for (sec, key, val) in hits {
+                let badge = srx_kit::sync_scope_badge(srx_kit::setting_sync_scope(sec, key));
                 results = results.child(
                     div()
                         .flex()
@@ -442,8 +443,16 @@ pub fn render_settings(
                         .text_xs()
                         .child(
                             div()
-                                .text_color(rgba8(chrome.fg_primary))
-                                .child(format!("{sec:?} · {key}")),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .child(format!("{sec:?} · {key}")),
+                                )
+                                .child(div().text_color(rgba8(chrome.fg_muted)).child(badge)),
                         )
                         .child(div().text_color(rgba8(chrome.fg_secondary)).child(val)),
                 );

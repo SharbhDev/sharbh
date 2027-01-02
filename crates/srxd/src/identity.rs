@@ -1089,17 +1089,28 @@ impl DaemonRuntime {
             dropped_spans_total: 0,
             attrs: Vec::new(),
         };
-        self.append_identity_audit(
-            "srx-id",
-            serde_json::json!({
-                "op": "vault_sync",
-                "ok": true,
-                "bucket": span.bucket as u8,
-                "vault_count": synced_vaults.len(),
-            })
-            .to_string(),
-            now_ns,
-        );
+        let mut audit_payload = serde_json::json!({
+            "op": "vault_sync",
+            "ok": true,
+            "bucket": span.bucket as u8,
+            "vault_count": synced_vaults.len(),
+        });
+        let cfg_path = self.config.state_dir.join("config.toml");
+        if let Ok(raw_bytes) = srx_sys::read_regular_file_capped(
+            &cfg_path,
+            srx_kernel::MAX_CONFIG_TOML_BYTES as u64,
+            "config.toml",
+        ) && let Ok(raw_toml) = std::str::from_utf8(&raw_bytes)
+            && let Ok(plan) = srx_kernel::partition_config_toml_for_vault_sync(raw_toml)
+        {
+            audit_payload["config_routed_appearance"] =
+                serde_json::json!(plan.appearance_wallboard.len());
+            audit_payload["config_routed_workspace"] = serde_json::json!(plan.workspace.len());
+            audit_payload["config_blocked_local"] = serde_json::json!(plan.blocked_local.len());
+            audit_payload["config_blocked_sensitive"] =
+                serde_json::json!(plan.blocked_sensitive.len());
+        }
+        self.append_identity_audit("srx-id", audit_payload.to_string(), now_ns);
         // Verify helper imports remain referenced for future relay dispatch.
         let _ = (
             compute_entry_hash as fn(_, _, _, _, _, _) -> _,
@@ -1110,6 +1121,143 @@ impl DaemonRuntime {
             synced_vaults,
             failure_code: None,
         })
+    }
+
+    /// Evaluates egress tier, `TvKiosk` surface rules, Cedar `SyncVault*` policies,
+    /// `ConfigSyncScope` partitioning, and secret scanning over `raw_toml`.
+    ///
+    /// Blocked keys (`LocalOnly` and `SensitiveVault`) never retain values, and audit receipts
+    /// record key counts only. Malformed, oversized, or secret-bearing inputs fail closed with
+    /// [`IdentityFailureCode::SecretLeakBlocked`].
+    pub fn route_config_toml_for_vault_sync(
+        &self,
+        vault_id: Option<VaultId>,
+        actor_surface: SurfaceKind,
+        write_intent: bool,
+        raw_toml: &str,
+    ) -> Result<srx_kernel::RoutedConfigSyncPlan, IdentityFailureCode> {
+        let now_ns = OsClock::now_ns(&SystemClock);
+        if self.axes.egress == EgressTier::AirgapLocal {
+            self.append_identity_audit(
+                "srx-id",
+                serde_json::json!({
+                    "op": "config_vault_route",
+                    "ok": false,
+                    "code": IdentityFailureCode::AirgapBlocked.as_code(),
+                })
+                .to_string(),
+                now_ns,
+            );
+            return Err(IdentityFailureCode::AirgapBlocked);
+        }
+        if matches!(
+            vault_id,
+            Some(VaultId::SecurityPolicy | VaultId::Secrets | VaultId::HistoryMemory)
+        ) {
+            self.append_identity_audit(
+                "srx-id",
+                serde_json::json!({
+                    "op": "config_vault_route",
+                    "ok": false,
+                    "code": IdentityFailureCode::SecretLeakBlocked.as_code(),
+                })
+                .to_string(),
+                now_ns,
+            );
+            return Err(IdentityFailureCode::SecretLeakBlocked);
+        }
+        if actor_surface == SurfaceKind::TvKiosk
+            && (write_intent || vault_id == Some(VaultId::Workspace))
+        {
+            self.append_identity_audit(
+                "srx-id",
+                serde_json::json!({
+                    "op": "config_vault_route",
+                    "ok": false,
+                    "code": IdentityFailureCode::TvWriteRejected.as_code(),
+                })
+                .to_string(),
+                now_ns,
+            );
+            return Err(IdentityFailureCode::TvWriteRejected);
+        }
+        let vaults: Vec<VaultId> = match vault_id {
+            Some(v) => vec![v],
+            None if actor_surface == SurfaceKind::TvKiosk => vec![VaultId::AppearanceWallboard],
+            None => vec![VaultId::AppearanceWallboard, VaultId::Workspace],
+        };
+        let action = if write_intent {
+            "SyncVaultWrite"
+        } else {
+            "SyncVaultRead"
+        };
+        for target in &vaults {
+            let allowed = self
+                .eval_identity_cedar(
+                    "Peer",
+                    "actor-peer",
+                    action,
+                    "SyncVault",
+                    target.doc_id(),
+                    actor_surface,
+                    TrustRank::OperatorSigned,
+                    &IdentityPolicyContext {
+                        sync_vault_id: Some(target.doc_id().to_owned()),
+                        sync_vault_kind: Some(target.as_cedar_kind().to_owned()),
+                        target_peer_verified: true,
+                        target_peer_revoked: false,
+                        ..IdentityPolicyContext::default()
+                    },
+                    now_ns,
+                )
+                .map_err(|_| IdentityFailureCode::AirgapBlocked)?;
+            if !allowed {
+                let code = if actor_surface == SurfaceKind::TvKiosk {
+                    IdentityFailureCode::TvWriteRejected
+                } else {
+                    IdentityFailureCode::AirgapBlocked
+                };
+                return Err(code);
+            }
+        }
+        let mut plan = srx_kernel::partition_config_toml_for_vault_sync(raw_toml)
+            .map_err(|_| IdentityFailureCode::SecretLeakBlocked)?;
+        srx_kernel::collab::validate_config_sync_entries_for_vault(
+            VaultId::AppearanceWallboard,
+            &plan.appearance_wallboard,
+        )
+        .map_err(|e| {
+            e.failure_code()
+                .unwrap_or(IdentityFailureCode::SecretLeakBlocked)
+        })?;
+        srx_kernel::collab::validate_config_sync_entries_for_vault(
+            VaultId::Workspace,
+            &plan.workspace,
+        )
+        .map_err(|e| {
+            e.failure_code()
+                .unwrap_or(IdentityFailureCode::SecretLeakBlocked)
+        })?;
+        if actor_surface == SurfaceKind::TvKiosk || vault_id == Some(VaultId::AppearanceWallboard) {
+            plan.workspace.clear();
+        }
+        if vault_id == Some(VaultId::Workspace) {
+            plan.appearance_wallboard.clear();
+        }
+        self.append_identity_audit(
+            "srx-id",
+            serde_json::json!({
+                "op": "config_vault_route",
+                "ok": true,
+                "routed_appearance": plan.appearance_wallboard.len(),
+                "routed_workspace": plan.workspace.len(),
+                "blocked_local": plan.blocked_local.len(),
+                "blocked_sensitive": plan.blocked_sensitive.len(),
+            })
+            .to_string(),
+            now_ns,
+        );
+        Ok(plan)
     }
 
     /// Handles `CMD_ID_RECOVERY_ROTATE` (`0x0D79`) with monotonic `min_envelope_ver` (`ADR-0027`).
