@@ -618,6 +618,23 @@ pub(crate) fn save_encrypted_restore_point(
     Ok(())
 }
 
+/// Saves the patch of a turn that did not change the workspace, and returns its path.
+///
+/// The patch has no manifest, so an undo or a redo never selects it.
+pub(crate) fn save_unapplied_patch(
+    state_dir: &Path,
+    session_id: &str,
+    now_ns: i64,
+    diff: &[u8],
+) -> Result<PathBuf, DaemonError> {
+    let rp_dir = state_dir.join("restore-points");
+    srx_sys::ensure_private_dir(&rp_dir, "restore points dir")
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    let path = rp_dir.join(format!("{session_id}-{now_ns}.diff"));
+    write_private_atomic(&path, diff, "unapplied patch")?;
+    Ok(path)
+}
+
 /// Decrypts the `blake3` pre-image digests and validated `created_paths` from a `v2` manifest.
 pub(crate) fn load_encrypted_pre_digests(
     state_dir: &Path,
