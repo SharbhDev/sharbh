@@ -94,6 +94,9 @@ fn print_usage() {
         "  bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]  Verify unmounted cagebench v0.0.3+ binary or receipt"
     );
     println!(
+        "  bench confinement [--release] [--skip-build] [--bin-dir <dir>] [--skip-sandbox-tests] [--out <path>] [--json]  Run clean-HOME srx doctor and sandbox confinement gate"
+    );
+    println!(
         "  hook <name> [args...]  Run Git hook (pre-commit, commit-msg, pre-push, reference-transaction)"
     );
     println!(

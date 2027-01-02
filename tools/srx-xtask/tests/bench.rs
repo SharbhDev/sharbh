@@ -1,15 +1,16 @@
 use srx_xtask::bench::{
     BUDGETS_DEFAULT_MAX_SRX_PTY_RSS_MB, BUDGETS_DEFAULT_MAX_SRXD_RSS_MB,
     BUDGETS_DEFAULT_MAX_SRXD_STARTUP_MS, BUDGETS_DEFAULT_RUNS, BUDGETS_SCHEMA_V1, BenchEngine,
-    BenchReport, DEFAULT_LLAMA_SERVER_ARGS, LANE0_DEFAULT_MAX_IDLE_RSS_MB,
-    LANE0_DEFAULT_MAX_WARM_MS, LANE0_DEFAULT_RUNS, LANE0_SCHEMA_V1, check_expected_json,
-    check_semantic_answer, effective_llama_args, evaluate_lane0_budget, evaluate_parity,
-    evaluate_pass, evaluate_runtime_budgets, format_budgets_json, format_lane0_json,
-    format_parity_json, format_report_json, is_debug_build_path, parse_args,
-    parse_bench_report_json, parse_budgets_args, parse_json, parse_lane0_args,
-    parse_macos_time_peak_footprint_mib, parse_macos_time_peak_rss_mib,
+    BenchReport, CONFINEMENT_SCHEMA_V1, ConfinementEvalInput, DEFAULT_LLAMA_SERVER_ARGS,
+    LANE0_DEFAULT_MAX_IDLE_RSS_MB, LANE0_DEFAULT_MAX_WARM_MS, LANE0_DEFAULT_RUNS, LANE0_SCHEMA_V1,
+    check_expected_json, check_semantic_answer, effective_llama_args, evaluate_confinement_report,
+    evaluate_lane0_budget, evaluate_parity, evaluate_pass, evaluate_runtime_budgets,
+    format_budgets_json, format_confinement_json, format_lane0_json, format_parity_json,
+    format_report_json, is_debug_build_path, parse_args, parse_bench_report_json,
+    parse_budgets_args, parse_confinement_args, parse_doctor_confinement_json, parse_json,
+    parse_lane0_args, parse_macos_time_peak_footprint_mib, parse_macos_time_peak_rss_mib,
     parse_proc_status_vmhwm_mib, parse_proc_vmstat_swap_in_bytes, parse_vm_stat_swap_in_bytes,
-    run_local_16gb, synthesize_json_schema, write_budgets_receipt,
+    run_local_16gb, synthesize_json_schema, write_budgets_receipt, write_confinement_receipt,
 };
 use srx_xtask::soak::parse_windows_tasklist_rss_kib;
 use std::collections::BTreeMap;
@@ -1372,6 +1373,163 @@ fn budgets_receipt_writes_atomically_and_refuses_symlinks() {
         let link = base.join("link.json");
         std::os::unix::fs::symlink(&out, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
         assert!(write_budgets_receipt(&link, &report).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn parses_confinement_args_defaults_overrides_and_rejections() {
+    let defaults = parse_confinement_args(&[]).unwrap_or_else(|e| panic!("defaults: {e}"));
+    assert!(!defaults.release);
+    assert!(!defaults.skip_build);
+    assert!(defaults.bin_dir.is_none());
+    assert!(!defaults.skip_sandbox_tests);
+    assert!(defaults.out_path.is_none());
+    assert!(!defaults.as_json);
+
+    let full = parse_confinement_args(&[
+        "--release".to_owned(),
+        "--skip-build".to_owned(),
+        "--bin-dir".to_owned(),
+        "target/release".to_owned(),
+        "--skip-sandbox-tests".to_owned(),
+        "--out=target/conf.json".to_owned(),
+        "--json".to_owned(),
+    ])
+    .unwrap_or_else(|e| panic!("full args: {e}"));
+    assert!(full.release);
+    assert!(full.skip_build);
+    assert_eq!(full.bin_dir.as_deref(), Some(Path::new("target/release")));
+    assert!(full.skip_sandbox_tests);
+    assert_eq!(
+        full.out_path.as_deref(),
+        Some(Path::new("target/conf.json"))
+    );
+    assert!(full.as_json);
+
+    assert!(parse_confinement_args(&["--bin-dir".to_owned(), "target/debug".to_owned()]).is_err());
+    assert!(parse_confinement_args(&["--unknown".to_owned()]).is_err());
+    assert!(parse_confinement_args(&["--out".to_owned()]).is_err());
+}
+
+#[test]
+fn parse_doctor_confinement_json_reads_top_level_and_fails_closed() {
+    let sample = r#"{
+        "best_effort_ack": { "os": "shadowed-os", "egress_enforcement": "None" },
+        "os": "macos",
+        "arch": "aarch64",
+        "backend_id": "seatbelt",
+        "egress_enforcement": "BestEffort",
+        "cedar_schema_valid": true
+    }"#;
+    let probe = parse_doctor_confinement_json(sample).unwrap_or_else(|e| panic!("probe: {e}"));
+    assert_eq!(probe.os, "macos");
+    assert_eq!(probe.arch, "aarch64");
+    assert_eq!(probe.backend_id, "seatbelt");
+    assert_eq!(probe.egress_enforcement, "BestEffort");
+    assert!(probe.cedar_schema_valid);
+
+    let invalid_tier = r#"{
+        "os": "linux",
+        "arch": "x86_64",
+        "backend_id": "landlock",
+        "egress_enforcement": "Unknown",
+        "cedar_schema_valid": true
+    }"#;
+    assert!(parse_doctor_confinement_json(invalid_tier).is_err());
+
+    let missing_cedar = r#"{
+        "os": "windows",
+        "arch": "x86_64",
+        "backend_id": "job-object",
+        "egress_enforcement": "Strict"
+    }"#;
+    assert!(parse_doctor_confinement_json(missing_cedar).is_err());
+}
+
+#[test]
+fn evaluate_confinement_report_validates_pass_and_failures() {
+    let pass = evaluate_confinement_report(ConfinementEvalInput {
+        os: "macos".to_owned(),
+        arch: "aarch64".to_owned(),
+        srx_bin: "target/debug/srx".to_owned(),
+        srx_proxy_bin: "target/debug/srx-proxy".to_owned(),
+        srx_jail_bin: "target/debug/srx-jail".to_owned(),
+        backend_id: "seatbelt".to_owned(),
+        egress_enforcement: "BestEffort".to_owned(),
+        cedar_schema_valid: true,
+        doctor_json_exit_ok: true,
+        doctor_plain_exit_ok: true,
+        sandbox_bins_ok: true,
+        sandbox_tests_status: "passed".to_owned(),
+        extra_failures: Vec::new(),
+    });
+    assert!(pass.passed);
+    assert_eq!(pass.schema, CONFINEMENT_SCHEMA_V1);
+    assert_eq!(
+        pass.egress_enforcement_label,
+        "EgressEnforcement=BestEffort"
+    );
+    assert!(pass.failures.is_empty());
+
+    let fail = evaluate_confinement_report(ConfinementEvalInput {
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        srx_bin: "target/debug/srx".to_owned(),
+        srx_proxy_bin: "target/debug/srx-proxy".to_owned(),
+        srx_jail_bin: "target/debug/srx-jail".to_owned(),
+        backend_id: String::new(),
+        egress_enforcement: "Bogus".to_owned(),
+        cedar_schema_valid: false,
+        doctor_json_exit_ok: false,
+        doctor_plain_exit_ok: false,
+        sandbox_bins_ok: false,
+        sandbox_tests_status: "failed".to_owned(),
+        extra_failures: vec!["parse failure".to_owned()],
+    });
+    assert!(!fail.passed);
+    assert!(fail.failures.len() >= 7);
+}
+
+#[test]
+fn confinement_receipt_writes_atomically_and_refuses_symlinks() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-w74-confinement-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let out = base.join("confinement.json");
+    let report = evaluate_confinement_report(ConfinementEvalInput {
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        srx_bin: "target/debug/srx".to_owned(),
+        srx_proxy_bin: "target/debug/srx-proxy".to_owned(),
+        srx_jail_bin: "target/debug/srx-jail".to_owned(),
+        backend_id: "bwrap".to_owned(),
+        egress_enforcement: "Strict".to_owned(),
+        cedar_schema_valid: true,
+        doctor_json_exit_ok: true,
+        doctor_plain_exit_ok: true,
+        sandbox_bins_ok: true,
+        sandbox_tests_status: "skipped".to_owned(),
+        extra_failures: Vec::new(),
+    });
+    write_confinement_receipt(&out, &report).unwrap_or_else(|e| panic!("write receipt: {e}"));
+    let body = std::fs::read_to_string(&out).unwrap_or_else(|e| panic!("read receipt: {e}"));
+    assert!(body.contains(CONFINEMENT_SCHEMA_V1));
+    assert!(body.contains("EgressEnforcement=Strict"));
+    assert_eq!(format_confinement_json(&report).trim(), body.trim());
+    assert!(parse_json(body.trim()).is_ok());
+
+    #[cfg(unix)]
+    {
+        let link = base.join("link.json");
+        std::os::unix::fs::symlink(&out, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        assert!(write_confinement_receipt(&link, &report).is_err());
     }
     let _ = std::fs::remove_dir_all(&base);
 }

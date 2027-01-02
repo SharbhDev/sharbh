@@ -522,6 +522,35 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "confinement" => {
+            let opts = parse_confinement_args(&args[1..])?;
+            let report = run_bench_confinement(repo_root, &opts)?;
+            if opts.as_json {
+                println!("{}", format_confinement_json(&report));
+            } else {
+                println!(
+                    "confinement passed={} os={} arch={} backend={} {} cedar_schema_valid={} sandbox_bins_ok={} sandbox_tests_status={}",
+                    report.passed,
+                    report.os,
+                    report.arch,
+                    report.backend_id,
+                    report.egress_enforcement_label,
+                    report.cedar_schema_valid,
+                    report.sandbox_bins_ok,
+                    report.sandbox_tests_status,
+                );
+                for failure in &report.failures {
+                    println!("  FAIL: {failure}");
+                }
+            }
+            if let Some(ref out_path) = opts.out_path {
+                write_confinement_receipt(out_path, &report)?;
+            }
+            if !report.passed {
+                return Err(report.failures.join("; "));
+            }
+            Ok(())
+        }
         "cuj1" => crate::cuj1::run(repo_root, &args[1..]),
         "soak" => crate::soak::run(repo_root, &args[1..]),
         "codemode" => run_bench_codemode(repo_root, &args[1..]),
@@ -550,12 +579,12 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         "-h" | "--help" | "help" => {
             println!(
-                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench lane0 [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-warm-ms <ms>] [--max-idle-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench budgets [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-srxd-startup-ms <ms>] [--max-srxd-rss-mb <mb>] [--max-srx-pty-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
+                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench lane0 [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-warm-ms <ms>] [--max-idle-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench budgets [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-srxd-startup-ms <ms>] [--max-srxd-rss-mb <mb>] [--max-srx-pty-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench confinement [--release] [--skip-build] [--bin-dir <dir>] [--skip-sandbox-tests] [--out <path>] [--json]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
             );
             Ok(())
         }
         other => Err(format!(
-            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, lane0, budgets, cuj1, soak, codemode, or cagebench."
+            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, lane0, budgets, confinement, cuj1, soak, codemode, or cagebench."
         )),
     }
 }
@@ -5484,4 +5513,497 @@ pub fn run_bench_budgets(
         opts.max_srxd_rss_mb,
         opts.max_srx_pty_rss_mb,
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Clean-HOME doctor and sandbox confinement gate (`cargo xtask bench confinement`)
+// ---------------------------------------------------------------------------
+
+/// Schema identifier for clean-HOME doctor and sandbox confinement reports.
+pub const CONFINEMENT_SCHEMA_V1: &str = "sharbh.confinement-gate/v1";
+
+const VALID_EGRESS_ENFORCEMENTS: &[&str] = &["Strict", "BestEffort", "None"];
+
+/// CLI options for `cargo xtask bench confinement`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BenchConfinementOpts {
+    pub release: bool,
+    pub skip_build: bool,
+    pub bin_dir: Option<PathBuf>,
+    pub skip_sandbox_tests: bool,
+    pub out_path: Option<PathBuf>,
+    pub as_json: bool,
+}
+
+/// Top-level fields extracted from `srx doctor --json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoctorConfinementProbe {
+    pub os: String,
+    pub arch: String,
+    pub backend_id: String,
+    pub egress_enforcement: String,
+    pub cedar_schema_valid: bool,
+}
+
+/// Inputs evaluated by [`evaluate_confinement_report`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfinementEvalInput {
+    pub os: String,
+    pub arch: String,
+    pub srx_bin: String,
+    pub srx_proxy_bin: String,
+    pub srx_jail_bin: String,
+    pub backend_id: String,
+    pub egress_enforcement: String,
+    pub cedar_schema_valid: bool,
+    pub doctor_json_exit_ok: bool,
+    pub doctor_plain_exit_ok: bool,
+    pub sandbox_bins_ok: bool,
+    pub sandbox_tests_status: String,
+    pub extra_failures: Vec<String>,
+}
+
+/// Structured report emitted by `cargo xtask bench confinement`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfinementReport {
+    pub schema: &'static str,
+    pub os: String,
+    pub arch: String,
+    pub srx_bin: String,
+    pub srx_proxy_bin: String,
+    pub srx_jail_bin: String,
+    pub backend_id: String,
+    pub egress_enforcement: String,
+    pub egress_enforcement_label: String,
+    pub cedar_schema_valid: bool,
+    pub doctor_json_exit_ok: bool,
+    pub doctor_plain_exit_ok: bool,
+    pub sandbox_bins_ok: bool,
+    pub sandbox_tests_status: String,
+    pub passed: bool,
+    pub failures: Vec<String>,
+}
+
+/// Parses CLI arguments for `cargo xtask bench confinement`.
+pub fn parse_confinement_args(args: &[String]) -> Result<BenchConfinementOpts, String> {
+    let mut opts = BenchConfinementOpts::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let next_val = |idx: &mut usize, flag: &str| -> Result<&str, String> {
+            *idx += 1;
+            let val = args
+                .get(*idx)
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}."))?;
+            if val.is_empty() {
+                return Err(format!("Empty value for {flag}."));
+            }
+            Ok(val)
+        };
+        if arg == "--release" {
+            opts.release = true;
+        } else if arg == "--skip-build" {
+            opts.skip_build = true;
+        } else if arg == "--skip-sandbox-tests" {
+            opts.skip_sandbox_tests = true;
+        } else if arg == "--json" {
+            opts.as_json = true;
+        } else if arg == "--bin-dir" {
+            opts.bin_dir = Some(PathBuf::from(next_val(&mut i, "--bin-dir")?));
+        } else if let Some(val) = arg.strip_prefix("--bin-dir=") {
+            if val.is_empty() {
+                return Err("Empty value for --bin-dir.".to_owned());
+            }
+            opts.bin_dir = Some(PathBuf::from(val));
+        } else if arg == "--out" {
+            opts.out_path = Some(PathBuf::from(next_val(&mut i, "--out")?));
+        } else if let Some(val) = arg.strip_prefix("--out=") {
+            if val.is_empty() {
+                return Err("Empty value for --out.".to_owned());
+            }
+            opts.out_path = Some(PathBuf::from(val));
+        } else {
+            return Err(format!(
+                "Unknown flag '{arg}' for bench confinement. Use --release, --skip-build, --bin-dir <dir>, --skip-sandbox-tests, --out <path>, or --json."
+            ));
+        }
+        i += 1;
+    }
+    if !opts.skip_build && opts.bin_dir.is_some() {
+        return Err(
+            "--bin-dir requires --skip-build so prebuilt confinement binaries are verified directly."
+                .to_owned(),
+        );
+    }
+    Ok(opts)
+}
+
+/// Strictly parses top-level confinement fields from `srx doctor --json`.
+///
+/// Uses [`parse_json`] so nested objects such as `best_effort_ack` never shadow top-level keys.
+pub fn parse_doctor_confinement_json(raw: &str) -> Result<DoctorConfinementProbe, String> {
+    let val = parse_json(raw)?;
+    let require_non_empty_str = |key: &str| -> Result<String, String> {
+        let s = json_get_str(&val, key)
+            .ok_or_else(|| format!("srx doctor --json missing top-level string field '{key}'."))?;
+        if s.trim().is_empty() {
+            return Err(format!("srx doctor --json field '{key}' is empty."));
+        }
+        Ok(s.to_owned())
+    };
+    let os = require_non_empty_str("os")?;
+    let arch = require_non_empty_str("arch")?;
+    let backend_id = require_non_empty_str("backend_id")?;
+    let egress_enforcement = require_non_empty_str("egress_enforcement")?;
+    if !VALID_EGRESS_ENFORCEMENTS.contains(&egress_enforcement.as_str()) {
+        return Err(format!(
+            "Invalid egress_enforcement value '{egress_enforcement}'. Expected Strict, BestEffort, or None."
+        ));
+    }
+    let cedar_schema_valid = json_get_bool(&val, "cedar_schema_valid").ok_or_else(|| {
+        "srx doctor --json missing top-level boolean field 'cedar_schema_valid'.".to_owned()
+    })?;
+    Ok(DoctorConfinementProbe {
+        os,
+        arch,
+        backend_id,
+        egress_enforcement,
+        cedar_schema_valid,
+    })
+}
+
+/// Evaluates clean-HOME doctor and sandbox confinement checks into a [`ConfinementReport`].
+pub fn evaluate_confinement_report(input: ConfinementEvalInput) -> ConfinementReport {
+    let mut failures = input.extra_failures;
+    if !input.doctor_json_exit_ok {
+        failures.push("srx doctor --json exited non-zero in clean HOME.".to_owned());
+    }
+    if !input.doctor_plain_exit_ok {
+        failures.push("srx doctor exited non-zero in clean HOME.".to_owned());
+    }
+    if input.backend_id.trim().is_empty() {
+        failures.push("srx doctor reported an empty backend_id.".to_owned());
+    }
+    if !VALID_EGRESS_ENFORCEMENTS.contains(&input.egress_enforcement.as_str()) {
+        failures.push(format!(
+            "Invalid egress_enforcement '{}'; expected Strict, BestEffort, or None.",
+            input.egress_enforcement
+        ));
+    }
+    if !input.cedar_schema_valid {
+        failures.push("srx doctor reported cedar_schema_valid=false.".to_owned());
+    }
+    if !input.sandbox_bins_ok {
+        failures.push("Missing srx-proxy or srx-jail confinement binary.".to_owned());
+    }
+    if input.sandbox_tests_status == "failed" {
+        failures.push("cargo test -p srx-sandbox --features proxy,jail failed.".to_owned());
+    } else if input.sandbox_tests_status != "passed" && input.sandbox_tests_status != "skipped" {
+        failures.push(format!(
+            "Unexpected sandbox_tests_status '{}'.",
+            input.sandbox_tests_status
+        ));
+    }
+    let egress_enforcement_label = format!("EgressEnforcement={}", input.egress_enforcement);
+    let passed = failures.is_empty();
+    ConfinementReport {
+        schema: CONFINEMENT_SCHEMA_V1,
+        os: input.os,
+        arch: input.arch,
+        srx_bin: input.srx_bin,
+        srx_proxy_bin: input.srx_proxy_bin,
+        srx_jail_bin: input.srx_jail_bin,
+        backend_id: input.backend_id,
+        egress_enforcement: input.egress_enforcement,
+        egress_enforcement_label,
+        cedar_schema_valid: input.cedar_schema_valid,
+        doctor_json_exit_ok: input.doctor_json_exit_ok,
+        doctor_plain_exit_ok: input.doctor_plain_exit_ok,
+        sandbox_bins_ok: input.sandbox_bins_ok,
+        sandbox_tests_status: input.sandbox_tests_status,
+        passed,
+        failures,
+    }
+}
+
+/// Formats a [`ConfinementReport`] as single-line JSON.
+pub fn format_confinement_json(r: &ConfinementReport) -> String {
+    let failures = r
+        .failures
+        .iter()
+        .map(|f| json_quote(f))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"schema\":{},\"os\":{},\"arch\":{},\"srx_bin\":{},\"srx_proxy_bin\":{},\"srx_jail_bin\":{},\"backend_id\":{},\"egress_enforcement\":{},\"egress_enforcement_label\":{},\"cedar_schema_valid\":{},\"doctor_json_exit_ok\":{},\"doctor_plain_exit_ok\":{},\"sandbox_bins_ok\":{},\"sandbox_tests_status\":{},\"passed\":{},\"failures\":[{failures}]}}",
+        json_quote(r.schema),
+        json_quote(&r.os),
+        json_quote(&r.arch),
+        json_quote(&r.srx_bin),
+        json_quote(&r.srx_proxy_bin),
+        json_quote(&r.srx_jail_bin),
+        json_quote(&r.backend_id),
+        json_quote(&r.egress_enforcement),
+        json_quote(&r.egress_enforcement_label),
+        r.cedar_schema_valid,
+        r.doctor_json_exit_ok,
+        r.doctor_plain_exit_ok,
+        r.sandbox_bins_ok,
+        json_quote(&r.sandbox_tests_status),
+        r.passed,
+    )
+}
+
+/// Atomically writes a [`ConfinementReport`] JSON file, refusing symlink or non-file targets.
+pub fn write_confinement_receipt(
+    out_path: &Path,
+    report: &ConfinementReport,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(out_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "Refusing to overwrite symlink or non-regular file {}",
+                out_path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot stat {}: {e}", out_path.display())),
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    }
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".bench-confinement.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    let content = format!("{}\n", format_confinement_json(report));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("Cannot create {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    std::fs::rename(&tmp_path, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "Cannot move {} to {}: {e}",
+            tmp_path.display(),
+            out_path.display()
+        )
+    })
+}
+
+fn configure_clean_home_cmd(cmd: &mut Command, root: &Path) {
+    let home = root.join("home");
+    cmd.env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("APPDATA", root.join("appdata"))
+        .env("LOCALAPPDATA", root.join("local_appdata"))
+        .env("XDG_CONFIG_HOME", root.join("xdg_config"))
+        .env("XDG_STATE_HOME", root.join("xdg_state"))
+        .env("XDG_DATA_HOME", root.join("xdg_data"))
+        .env("XDG_CACHE_HOME", root.join("xdg_cache"))
+        .env_remove("SRX_STATE_DIR")
+        .env_remove("SRX_CONFIG_DIR")
+        .env_remove("SRX_HOME")
+        .env_remove("SRX_CONFINEMENT_ACK");
+}
+
+fn create_clean_home_layout() -> Result<(Lane0TempGuard, PathBuf), String> {
+    let root = create_private_temp_dir("srx-confinement-home")?;
+    for sub in [
+        "home",
+        "xdg_config",
+        "xdg_state",
+        "xdg_data",
+        "xdg_cache",
+        "appdata",
+        "local_appdata",
+        "state",
+    ] {
+        let dir = root.join(sub);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Cannot create isolated dir {}: {e}", dir.display()))?;
+    }
+    Ok((Lane0TempGuard(root.clone()), root))
+}
+
+/// Runs `srx doctor` in an isolated empty HOME and checks `srx-sandbox` confinement artifacts.
+pub fn run_bench_confinement(
+    repo_root: &Path,
+    opts: &BenchConfinementOpts,
+) -> Result<ConfinementReport, String> {
+    if !opts.skip_build && opts.bin_dir.is_some() {
+        return Err(
+            "--bin-dir requires --skip-build so prebuilt confinement binaries are verified directly."
+                .to_owned(),
+        );
+    }
+    let profile_dir = if opts.release { "release" } else { "debug" };
+    if !opts.skip_build {
+        let cargo = crate::dispatch::resolved_cargo_program();
+        let path_env = crate::dispatch::enriched_path_env();
+        let mut srx_build = vec!["build"];
+        if opts.release {
+            srx_build.push("--release");
+        }
+        srx_build.extend(["-p", "srx", "--bin", "srx"]);
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(&srx_build)
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo build for srx: {e}"))?;
+        if !status.success() {
+            return Err(format!("cargo build for srx exited with {status}."));
+        }
+        let mut sandbox_build = vec!["build"];
+        if opts.release {
+            sandbox_build.push("--release");
+        }
+        sandbox_build.extend(["-p", "srx-sandbox", "--bins", "--features", "proxy,jail"]);
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(&sandbox_build)
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo build for srx-sandbox bins: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "cargo build for srx-sandbox bins exited with {status}."
+            ));
+        }
+    }
+
+    let resolved_dir = match opts.bin_dir.as_deref() {
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        Some(dir) => repo_root.join(dir),
+        None => match std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+            Some(td) => {
+                let target_root = PathBuf::from(td);
+                if target_root.is_absolute() {
+                    target_root.join(profile_dir)
+                } else {
+                    repo_root.join(target_root).join(profile_dir)
+                }
+            }
+            None => repo_root.join("target").join(profile_dir),
+        },
+    };
+    let srx_bin = bin_in_dir(&resolved_dir, "srx");
+    let srx_proxy_bin = bin_in_dir(&resolved_dir, "srx-proxy");
+    let srx_jail_bin = bin_in_dir(&resolved_dir, "srx-jail");
+    if !srx_bin.is_file() {
+        return Err(format!(
+            "Missing runtime binary '{}'. Re-run without --skip-build.",
+            srx_bin.display()
+        ));
+    }
+    let sandbox_bins_ok = srx_proxy_bin.is_file() && srx_jail_bin.is_file();
+
+    let (_guard, root) = create_clean_home_layout()?;
+    let state_dir = root.join("state");
+    let mut extra_failures = Vec::new();
+
+    let mut json_cmd = Command::new(&srx_bin);
+    json_cmd
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .args(["doctor", "--json"]);
+    configure_clean_home_cmd(&mut json_cmd, &root);
+    let json_out = run_cmd_bounded(
+        &mut json_cmd,
+        BENCH_PROBE_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )?;
+    let doctor_json_exit_ok = json_out.status.success();
+    let probe = if json_out.stdout_truncated {
+        extra_failures.push("srx doctor --json stdout exceeded capture limit.".to_owned());
+        DoctorConfinementProbe {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            backend_id: String::new(),
+            egress_enforcement: String::new(),
+            cedar_schema_valid: false,
+        }
+    } else {
+        let raw = String::from_utf8_lossy(&json_out.stdout);
+        match parse_doctor_confinement_json(&raw) {
+            Ok(p) => p,
+            Err(err) => {
+                extra_failures.push(err);
+                DoctorConfinementProbe {
+                    os: std::env::consts::OS.to_owned(),
+                    arch: std::env::consts::ARCH.to_owned(),
+                    backend_id: String::new(),
+                    egress_enforcement: String::new(),
+                    cedar_schema_valid: false,
+                }
+            }
+        }
+    };
+
+    let mut plain_cmd = Command::new(&srx_bin);
+    plain_cmd.arg("--state-dir").arg(&state_dir).arg("doctor");
+    configure_clean_home_cmd(&mut plain_cmd, &root);
+    let plain_out = run_cmd_bounded(
+        &mut plain_cmd,
+        BENCH_PROBE_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )?;
+    let doctor_plain_exit_ok = plain_out.status.success();
+
+    let sandbox_tests_status = if opts.skip_sandbox_tests {
+        "skipped".to_owned()
+    } else {
+        let cargo = crate::dispatch::resolved_cargo_program();
+        let path_env = crate::dispatch::enriched_path_env();
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(["test", "-p", "srx-sandbox", "--features", "proxy,jail"])
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo test for srx-sandbox: {e}"))?;
+        if status.success() {
+            "passed".to_owned()
+        } else {
+            "failed".to_owned()
+        }
+    };
+
+    Ok(evaluate_confinement_report(ConfinementEvalInput {
+        os: probe.os,
+        arch: probe.arch,
+        srx_bin: srx_bin.display().to_string(),
+        srx_proxy_bin: srx_proxy_bin.display().to_string(),
+        srx_jail_bin: srx_jail_bin.display().to_string(),
+        backend_id: probe.backend_id,
+        egress_enforcement: probe.egress_enforcement,
+        cedar_schema_valid: probe.cedar_schema_valid,
+        doctor_json_exit_ok,
+        doctor_plain_exit_ok,
+        sandbox_bins_ok,
+        sandbox_tests_status,
+        extra_failures,
+    }))
 }
