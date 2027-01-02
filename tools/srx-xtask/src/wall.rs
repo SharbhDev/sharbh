@@ -38,6 +38,45 @@ pub const FORBIDDEN_LAYER0_CRATES: &[&str] = &[
 /// `Core 4` crates that have completed Layer 0 extraction (`--no-default-features`, zero `srx-*`).
 pub const LAYER0_GRADUATED_CRATES: &[&str] = &["srx-editor", "srx-pty", "srx-webview", "srx-kit"];
 
+/// Wave 2B secondary internal seam dependency rules (`--no-default-features`, `design/apps.md` item 16).
+pub struct SecondaryPureSeamRule {
+    pub crate_name: &'static str,
+    pub reject_all_srx_deps: bool,
+    pub forbidden_deps: &'static [&'static str],
+}
+
+pub const SECONDARY_PURE_SEAM_RULES: &[SecondaryPureSeamRule] = &[
+    SecondaryPureSeamRule {
+        crate_name: "srx-vcs",
+        reject_all_srx_deps: true,
+        forbidden_deps: &["gix", "rusqlite", "tokio", "srx-sn", "pn-sbc"],
+    },
+    SecondaryPureSeamRule {
+        crate_name: "srx-debug",
+        reject_all_srx_deps: true,
+        forbidden_deps: &["rusqlite", "libc", "tokio", "srx-sn", "pn-sbc"],
+    },
+    SecondaryPureSeamRule {
+        crate_name: "srx-index",
+        reject_all_srx_deps: false,
+        forbidden_deps: &[
+            "rusqlite",
+            "tokio",
+            "srx-policy",
+            "srx-store",
+            "srx-index-sys",
+            "srx-sandbox",
+            "srx-sys",
+            "srx-editor",
+            "srx-onnx",
+            "ort",
+            "srxd",
+            "srx-sn",
+            "pn-sbc",
+        ],
+    },
+];
+
 /// Layer 0 fallback redactor hook files checked for `K-INV-12` marker parity.
 pub const LAYER0_HOOK_FILES: &[&str] = &[
     "apps/granth/src/hooks.rs",
@@ -159,6 +198,42 @@ pub fn check_layer0_tree_text(pkg: &str, tree_stdout: &str) -> Result<(), String
     } else {
         Err(format!(
             "Layer0Pure wall violation(s):\n  - {}",
+            violations.join("\n  - ")
+        ))
+    }
+}
+
+/// Validates a `cargo tree -p <pkg> --no-default-features --edges normal` dump against
+/// a Wave 2B [`SecondaryPureSeamRule`].
+pub fn check_secondary_seam_tree_text(
+    rule: &SecondaryPureSeamRule,
+    tree_stdout: &str,
+) -> Result<(), String> {
+    let mut violations = Vec::new();
+    for line in tree_stdout.lines() {
+        let Some(dep) = extract_crate_name(line) else {
+            continue;
+        };
+        if dep == rule.crate_name {
+            continue;
+        }
+        if rule.forbidden_deps.contains(&dep) {
+            violations.push(format!(
+                "{} pulls forbidden secondary-seam crate '{dep}'",
+                rule.crate_name
+            ));
+        } else if rule.reject_all_srx_deps && (dep.starts_with("srx-") || dep == "srxd") {
+            violations.push(format!(
+                "{} pulls workspace crate '{dep}' under --no-default-features",
+                rule.crate_name
+            ));
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "SecondaryPureSeam wall violation(s):\n  - {}",
             violations.join("\n  - ")
         ))
     }
@@ -294,12 +369,31 @@ pub fn run_check(repo_root: &Path) -> Result<(), String> {
         )?;
         check_layer0_tree_text(pkg, &stdout)?;
     }
+    for rule in SECONDARY_PURE_SEAM_RULES {
+        let stdout = capture_cargo_stdout(
+            repo_root,
+            &[
+                "tree",
+                "-p",
+                rule.crate_name,
+                "--no-default-features",
+                "--edges",
+                "normal",
+            ],
+        )?;
+        check_secondary_seam_tree_text(rule, &stdout)?;
+    }
     check_k_inv_12_parity(repo_root)?;
     check_app_submodules_layout(repo_root)?;
     check_layer1_webview_walls(repo_root)?;
+    let secondary_names: Vec<&str> = SECONDARY_PURE_SEAM_RULES
+        .iter()
+        .map(|r| r.crate_name)
+        .collect();
     println!(
-        "OK: unified wall check passed (Layer0Pure=[{}], Layer1Driver webview custody wall, app submodules layout, K-INV-12 parity, K-INV-15 gui wall).",
-        LAYER0_GRADUATED_CRATES.join(", ")
+        "OK: unified wall check passed (Layer0Pure=[{}], SecondarySeams=[{}], Layer1Driver webview custody wall, app submodules layout, K-INV-12 parity, K-INV-15 gui wall).",
+        LAYER0_GRADUATED_CRATES.join(", "),
+        secondary_names.join(", ")
     );
     Ok(())
 }
@@ -392,6 +486,65 @@ srx-kit v0.0.1 (/repo/crates/srx-kit)
 └── srx-policy v0.0.1 (/repo/crates/srx-policy)
 ";
         assert!(check_layer0_tree_text("srx-kit", kit_with_policy).is_err());
+    }
+
+    #[test]
+    fn secondary_seam_trees_enforce_wave_2b_rules() {
+        let vcs_rule = &SECONDARY_PURE_SEAM_RULES[0];
+        assert_eq!(vcs_rule.crate_name, "srx-vcs");
+        assert!(
+            check_secondary_seam_tree_text(
+                vcs_rule,
+                "srx-vcs v0.0.1\n├── blake3 v1.8.9\n├── serde v1.0.230\n└── thiserror v2.0.21\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_secondary_seam_tree_text(vcs_rule, "srx-vcs v0.0.1\n└── gix v0.90.0\n").is_err()
+        );
+        assert!(
+            check_secondary_seam_tree_text(vcs_rule, "srx-vcs v0.0.1\n└── srx-policy v0.0.1\n")
+                .is_err()
+        );
+
+        let debug_rule = &SECONDARY_PURE_SEAM_RULES[1];
+        assert_eq!(debug_rule.crate_name, "srx-debug");
+        assert!(
+            check_secondary_seam_tree_text(
+                debug_rule,
+                "srx-debug v0.0.1\n├── serde v1.0.230\n├── serde_json v1.0.157\n└── thiserror v2.0.21\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_secondary_seam_tree_text(debug_rule, "srx-debug v0.0.1\n└── rusqlite v0.44.0\n")
+                .is_err()
+        );
+        assert!(
+            check_secondary_seam_tree_text(debug_rule, "srx-debug v0.0.1\n└── libc v0.2.192\n")
+                .is_err()
+        );
+        assert!(
+            check_secondary_seam_tree_text(debug_rule, "srx-debug v0.0.1\n└── srx-store v0.0.1\n")
+                .is_err()
+        );
+
+        let index_rule = &SECONDARY_PURE_SEAM_RULES[2];
+        assert_eq!(index_rule.crate_name, "srx-index");
+        assert!(
+            check_secondary_seam_tree_text(
+                index_rule,
+                "srx-index v0.0.1\n├── blake3 v1.8.9\n├── serde v1.0.230\n└── srx-proto v0.0.1\n"
+            )
+            .is_ok()
+        );
+        for bad in ["rusqlite", "tokio", "srx-policy", "srx-onnx"] {
+            let tree = format!("srx-index v0.0.1\n└── {bad} v0.1.0\n");
+            assert!(
+                check_secondary_seam_tree_text(index_rule, &tree).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 
     #[test]

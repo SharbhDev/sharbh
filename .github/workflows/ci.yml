@@ -100,6 +100,12 @@ jobs:
           cargo check --no-default-features -p srx-webview
           cargo check --no-default-features -p srx-kit
 
+      - name: Check Wave 2B secondary pure seams --no-default-features builds
+        run: |
+          cargo check --no-default-features --lib -p srx-vcs
+          cargo check --no-default-features --lib -p srx-debug
+          cargo check --no-default-features --lib -p srx-index
+
       - name: Check wasm32-unknown-unknown builds for srx-proto, Core 4 Layer 0, srx-kit, and srx-web
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -178,6 +184,12 @@ jobs:
           cargo test --no-default-features -p srx-pty
           cargo test --no-default-features -p srx-webview
           cargo test --no-default-features -p srx-kit
+
+      - name: Run Wave 2B secondary pure seams --no-default-features tests
+        run: |
+          cargo test --no-default-features -p srx-vcs
+          cargo test --no-default-features -p srx-debug
+          cargo test --no-default-features -p srx-index
 
       - name: Run srx-sandbox proxy, jail, and oci-fetch tests
         run: cargo test -p srx-sandbox --features proxy,jail,oci-fetch
