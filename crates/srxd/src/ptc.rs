@@ -2264,9 +2264,17 @@ where
                 .unwrap_or(DEFAULT_RO_MAX_GREP_MATCHES)
                 .clamp(1, HARD_MAX_RO_GREP_MATCHES);
             let root = ConfinedDir::open(workspace_root).map_err(|e| (e.to_string(), false))?;
-            let matches = grep_search_ro(&root, query, path, max_matches, HARD_MAX_RO_READ_BYTES)
+            let found = grep_search_ro(&root, query, path, max_matches, HARD_MAX_RO_READ_BYTES)
                 .map_err(|e| (e.to_string(), false))?;
-            let rows: Vec<serde_json::Value> = matches
+            let skipped_utf16 = found.skipped_utf16;
+            let lossy_non_utf8 = found.lossy_non_utf8;
+            let truncated_large = found.truncated_large;
+            let truncated_lines = found.truncated_lines;
+            let walk_files_capped = found.walk_files_capped;
+            let walk_dirs_capped = found.walk_dirs_capped;
+            let walk_depth_capped = found.walk_depth_capped;
+            let rows: Vec<serde_json::Value> = found
+                .matches
                 .into_iter()
                 .map(|m| {
                     serde_json::json!({
@@ -2277,7 +2285,16 @@ where
                 })
                 .collect();
             Ok((
-                serde_json::json!({ "matches": rows }),
+                serde_json::json!({
+                    "matches": rows,
+                    "skipped_utf16": skipped_utf16,
+                    "lossy_non_utf8": lossy_non_utf8,
+                    "truncated_large": truncated_large,
+                    "truncated_lines": truncated_lines,
+                    "walk_files_capped": walk_files_capped,
+                    "walk_dirs_capped": walk_dirs_capped,
+                    "walk_depth_capped": walk_depth_capped,
+                }),
                 TrustRank::RepoUnverified,
             ))
         }

@@ -669,7 +669,7 @@ pub fn zone0_tools_json() -> String {
             "type": "function",
             "function": {
                 "name": "grep_search",
-                "description": "Search literal text across workspace files.",
+                "description": "Search case-sensitive literal text (no regex) across workspace files.",
                 "parameters": {
                     "type": "object",
                     "properties": {

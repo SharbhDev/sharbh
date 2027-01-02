@@ -148,6 +148,29 @@ pub struct GrepMatchRo {
     pub line: String,
 }
 
+/// Outcome of a [`grep_search_ro`] walk. `matches` holds the hits. The other
+/// fields count what the walk could not fully cover. The caller uses them to
+/// tell whether a short or empty result means "no match" or "some files were
+/// not searched". `skipped_utf16` counts files that look like UTF-16 text (a
+/// byte order mark) and were dropped for holding NUL bytes; other binary files
+/// are skipped silently and not counted. `lossy_non_utf8` counts
+/// files that are not valid UTF-8, such as Latin-1; the walk searched them with
+/// replacement characters. `truncated_large` counts files larger than the
+/// per-file read limit. `truncated_lines` counts matched lines that the output
+/// shortened. The `walk_*` flags report that the walk stopped at a files,
+/// folders, or depth safety limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrepSearchRo {
+    pub matches: Vec<GrepMatchRo>,
+    pub skipped_utf16: usize,
+    pub lossy_non_utf8: usize,
+    pub truncated_large: usize,
+    pub truncated_lines: usize,
+    pub walk_files_capped: bool,
+    pub walk_dirs_capped: bool,
+    pub walk_depth_capped: bool,
+}
+
 fn validate_rel_allow_dot(rel_path: &str) -> Result<Vec<String>, SysError> {
     if rel_path.is_empty() || rel_path == "." {
         return Ok(Vec::new());
@@ -423,18 +446,30 @@ fn glob_match_tokens(toks: &[GlobTok], text: &str) -> bool {
     prev[n]
 }
 
+/// Reports which safety limit, if any, stopped a directory walk early.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WalkCaps {
+    files_capped: bool,
+    dirs_capped: bool,
+    depth_capped: bool,
+}
+
 fn collect_regular_files(
     root: &ConfinedDir,
     start_dir: &Path,
     start_rel: &str,
     max_depth: usize,
-) -> Result<Vec<String>, SysError> {
+    max_files: usize,
+) -> Result<(Vec<String>, WalkCaps), SysError> {
     let mut files = Vec::new();
+    let mut caps = WalkCaps::default();
     let mut visited_dirs = 0usize;
-    let mut stack = vec![(start_dir.to_path_buf(), start_rel.to_owned(), 0usize)];
+    // Each entry carries whether it sits inside a late dependency directory.
+    let mut stack = vec![(start_dir.to_path_buf(), start_rel.to_owned(), 0usize, false)];
     let mut late = Vec::new();
-    while let Some((dir, rel_prefix, depth)) = stack.pop().or_else(|| late.pop()) {
-        if visited_dirs >= MAX_RO_WALK_DIRS || files.len() >= MAX_RO_WALK_FILES {
+    let mut file_cap_reached = false;
+    while let Some((dir, rel_prefix, depth, in_late)) = stack.pop().or_else(|| late.pop()) {
+        if visited_dirs >= MAX_RO_WALK_DIRS {
             break;
         }
         visited_dirs = visited_dirs.saturating_add(1);
@@ -464,23 +499,51 @@ fn collect_regular_files(
         children.sort_by(|a, b| a.1.cmp(&b.1));
         for (path, child_rel, is_dir, is_file) in children.into_iter().rev() {
             if is_dir {
-                if depth < max_depth && visited_dirs + stack.len() + late.len() < MAX_RO_WALK_DIRS {
-                    let name = child_rel.rsplit('/').next().unwrap_or_default();
-                    let is_late = LATE_WALK_DIRS.contains(&name);
-                    let queue = if is_late { &mut late } else { &mut stack };
-                    queue.push((path, child_rel, depth + 1));
+                let name = child_rel.rsplit('/').next().unwrap_or_default();
+                let this_late = LATE_WALK_DIRS.contains(&name);
+                let child_late = in_late || this_late;
+                if depth >= max_depth {
+                    // A project directory left out by the depth limit is worth a
+                    // note; one inside a dependency directory is not.
+                    if !child_late {
+                        caps.depth_capped = true;
+                    }
+                } else if visited_dirs + stack.len() + late.len() >= MAX_RO_WALK_DIRS {
+                    if !child_late {
+                        caps.dirs_capped = true;
+                    }
+                } else {
+                    // Dependency and build directories wait in `late`, so a large
+                    // node_modules cannot use up the limit before the project.
+                    let queue = if this_late { &mut late } else { &mut stack };
+                    queue.push((path, child_rel, depth + 1, child_late));
                 }
             } else if is_file {
-                files.push(child_rel);
-                if files.len() >= MAX_RO_WALK_FILES {
+                // Probe one file past the limit. Set files_capped only when a
+                // file really remained unvisited, not when the walk found
+                // exactly max_files and nothing was left. A file inside a
+                // dependency directory does not set the flag.
+                if files.len() >= max_files {
+                    if !in_late {
+                        caps.files_capped = true;
+                    }
+                    file_cap_reached = true;
                     break;
                 }
+                files.push(child_rel);
             }
         }
+        if file_cap_reached {
+            break;
+        }
+    }
+    // A project directory still queued means the walk stopped before it.
+    if stack.iter().chain(late.iter()).any(|e| !e.3) {
+        caps.dirs_capped = true;
     }
     let _ = root;
     files.sort();
-    Ok(files)
+    Ok((files, caps))
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -503,7 +566,13 @@ pub fn glob_files_ro(
     validate_glob_pattern(pattern)?;
     let norm_pat = pattern.replace('\\', "/");
     let toks = tokenize_glob(&norm_pat);
-    let files = collect_regular_files(root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH)?;
+    let (files, _) = collect_regular_files(
+        root,
+        root.as_path(),
+        "",
+        DEFAULT_RO_MAX_WALK_DEPTH,
+        MAX_RO_WALK_FILES,
+    )?;
     let cap = max_results.clamp(1, HARD_MAX_RO_GLOB_RESULTS);
     let mut out = Vec::new();
     for rel in files {
@@ -524,7 +593,7 @@ pub fn grep_search_ro(
     rel_path: Option<&str>,
     max_matches: usize,
     max_file_bytes: u64,
-) -> Result<Vec<GrepMatchRo>, SysError> {
+) -> Result<GrepSearchRo, SysError> {
     if query.is_empty() {
         return Err(SysError::Io("grep query must not be empty".to_owned()));
     }
@@ -534,8 +603,14 @@ pub fn grep_search_ro(
         ));
     }
     let parts = validate_rel_allow_dot(rel_path.unwrap_or("."))?;
-    let targets = if parts.is_empty() {
-        collect_regular_files(root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH)?
+    let (targets, walk_caps) = if parts.is_empty() {
+        collect_regular_files(
+            root,
+            root.as_path(),
+            "",
+            DEFAULT_RO_MAX_WALK_DEPTH,
+            MAX_RO_WALK_FILES,
+        )?
     } else {
         let joined = parts.join("/");
         let parent_dir = resolve_existing_dir(root, &parts[..parts.len() - 1])?;
@@ -553,17 +628,27 @@ pub fn grep_search_ro(
             )));
         }
         if meta.file_type().is_file() {
-            vec![joined]
+            (vec![joined], WalkCaps::default())
         } else if meta.file_type().is_dir() {
-            collect_regular_files(root, &candidate, &joined, DEFAULT_RO_MAX_WALK_DEPTH)?
+            collect_regular_files(
+                root,
+                &candidate,
+                &joined,
+                DEFAULT_RO_MAX_WALK_DEPTH,
+                MAX_RO_WALK_FILES,
+            )?
         } else {
-            return Ok(Vec::new());
+            return Ok(GrepSearchRo::default());
         }
     };
 
     let cap = max_matches.clamp(1, HARD_MAX_RO_GREP_MATCHES);
     let file_cap = max_file_bytes.clamp(1, HARD_MAX_RO_READ_BYTES);
     let mut matches = Vec::new();
+    let mut skipped_utf16 = 0usize;
+    let mut lossy_non_utf8 = 0usize;
+    let mut truncated_large = 0usize;
+    let mut truncated_lines = 0usize;
     for rel in targets {
         if is_denied_ro_path(&rel) {
             continue;
@@ -572,23 +657,68 @@ pub fn grep_search_ro(
             continue;
         };
         if bytes.contains(&0) {
+            // A NUL byte marks a binary file. Most projects hold images and
+            // build output, so counting every binary file would add a note to
+            // almost every search. Report only files that look like UTF-16 text
+            // (a byte order mark), where a real text match could hide; skip
+            // other binary files silently, as before.
+            if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+                skipped_utf16 += 1;
+            }
             continue;
+        }
+        let cut_at_cap = bytes.len() as u64 >= file_cap
+            && std::fs::metadata(root.as_path().join(&rel))
+                .map(|m| m.len() > bytes.len() as u64)
+                .unwrap_or(false);
+        if cut_at_cap {
+            truncated_large += 1;
+        }
+        if let Err(e) = std::str::from_utf8(&bytes) {
+            // A read cut at the cap can split a valid multi-byte character at
+            // the end. That is an incomplete final character (error_len() is
+            // None), not a non-UTF-8 file, so do not report it as one.
+            if !(cut_at_cap && e.error_len().is_none()) {
+                lossy_non_utf8 += 1;
+            }
         }
         let text = String::from_utf8_lossy(&bytes);
         for (idx, line) in text.lines().enumerate() {
             if line.contains(query) {
+                let shown = truncate_utf8_bytes(line, MAX_GREP_LINE_BYTES);
+                if shown.len() < line.len() {
+                    truncated_lines += 1;
+                }
                 matches.push(GrepMatchRo {
                     rel_path: rel.clone(),
                     line_no: idx + 1,
-                    line: truncate_utf8_bytes(line, MAX_GREP_LINE_BYTES).to_owned(),
+                    line: shown.to_owned(),
                 });
                 if matches.len() >= cap {
-                    return Ok(matches);
+                    return Ok(GrepSearchRo {
+                        matches,
+                        skipped_utf16,
+                        lossy_non_utf8,
+                        truncated_large,
+                        truncated_lines,
+                        walk_files_capped: walk_caps.files_capped,
+                        walk_dirs_capped: walk_caps.dirs_capped,
+                        walk_depth_capped: walk_caps.depth_capped,
+                    });
                 }
             }
         }
     }
-    Ok(matches)
+    Ok(GrepSearchRo {
+        matches,
+        skipped_utf16,
+        lossy_non_utf8,
+        truncated_large,
+        truncated_lines,
+        walk_files_capped: walk_caps.files_capped,
+        walk_dirs_capped: walk_caps.dirs_capped,
+        walk_depth_capped: walk_caps.depth_capped,
+    })
 }
 
 #[cfg(test)]
@@ -661,9 +791,9 @@ mod tests {
             64 * 1024,
         )
         .unwrap_or_else(|e| panic!("grep_search_ro: {e}"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].rel_path, "src/main.rs");
-        assert_eq!(found[0].line_no, 2);
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].rel_path, "src/main.rs");
+        assert_eq!(found.matches[0].line_no, 2);
 
         let sliced = read_file_ro(&root, "src/main.rs", Some(2), Some(2), 1024)
             .unwrap_or_else(|e| panic!("read_file_ro: {e}"));
@@ -784,6 +914,7 @@ mod tests {
         assert!(
             grep_search_ro(&root, "needle", None, 10, 1024)
                 .unwrap_or_default()
+                .matches
                 .is_empty()
         );
 
@@ -840,8 +971,8 @@ mod tests {
 
         let hits = grep_search_ro(&root, "needle", Some("long.txt"), 10, 64 * 1024)
             .unwrap_or_else(|e| panic!("grep long: {e}"));
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].line.len() <= MAX_GREP_LINE_BYTES);
+        assert_eq!(hits.matches.len(), 1);
+        assert!(hits.matches[0].line.len() <= MAX_GREP_LINE_BYTES);
 
         let _ = fs::remove_dir_all(&root_dir);
     }
@@ -863,6 +994,7 @@ mod tests {
         let grep = |path| -> Vec<String> {
             grep_search_ro(&root, "needle", path, 10, 1024)
                 .unwrap_or_else(|e| panic!("grep_search_ro: {e}"))
+                .matches
                 .into_iter()
                 .map(|m| m.rel_path)
                 .collect()
@@ -958,6 +1090,106 @@ mod tests {
             read_file_ro(&root, "latin1.txt", None, None, 50).unwrap_or_else(|e| panic!("ro: {e}"));
         assert!(out.truncated);
         assert_eq!(out.total_lines, 10);
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn grep_search_ro_counts_utf16_files_as_skipped() {
+        let root_dir = temp_root();
+        fs::write(root_dir.join("plain.txt"), "alpha\nneedle here\n")
+            .unwrap_or_else(|e| panic!("write plain: {e}"));
+        let mut wide = vec![0xFFu8, 0xFE];
+        for u in "needle in utf16\n".encode_utf16() {
+            wide.extend_from_slice(&u.to_le_bytes());
+        }
+        fs::write(root_dir.join("wide.txt"), &wide).unwrap_or_else(|e| panic!("write utf16: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        let found = grep_search_ro(&root, "needle", None, 100, HARD_MAX_RO_READ_BYTES)
+            .unwrap_or_else(|e| panic!("grep: {e}"));
+        // The plain UTF-8 file still matches.
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].rel_path, "plain.txt");
+        // The UTF-16 file holds the needle but is not valid UTF-8, so the walk
+        // skips it. The count tells the caller the empty part is a limit.
+        assert_eq!(found.skipped_utf16, 1);
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn grep_search_ro_does_not_flag_utf8_cut_at_cap_as_lossy() {
+        let root_dir = temp_root();
+        // Valid ASCII up to one byte before the 1 MiB read cap, then a 2-byte
+        // character straddling the cap, then more text past it.
+        let cap = HARD_MAX_RO_READ_BYTES as usize;
+        let mut body = vec![b'a'; cap - 1];
+        body.extend_from_slice(&[0xC3, 0xA9]); // 'é'; its first byte sits at the cap
+        body.extend_from_slice(b" TAILWORD\n");
+        fs::write(root_dir.join("big.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        let found = grep_search_ro(&root, "ZZZZNOPE", None, 1, HARD_MAX_RO_READ_BYTES)
+            .unwrap_or_else(|e| panic!("grep: {e}"));
+        assert_eq!(
+            found.truncated_large, 1,
+            "the over-cap file must be flagged large"
+        );
+        assert_eq!(
+            found.lossy_non_utf8, 0,
+            "a UTF-8 character cut at the cap is not a non-UTF-8 file"
+        );
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn collect_regular_files_caps_only_when_a_file_remains() {
+        let root_dir = temp_root();
+        for i in 0..3 {
+            fs::write(root_dir.join(format!("f{i}.txt")), "x")
+                .unwrap_or_else(|e| panic!("write: {e}"));
+        }
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        // Exactly the limit: nothing remained, so not capped.
+        let (files, caps) =
+            collect_regular_files(&root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH, 3)
+                .unwrap_or_else(|e| panic!("walk: {e}"));
+        assert_eq!(files.len(), 3);
+        assert!(
+            !caps.files_capped,
+            "exactly the limit with nothing left must not flag files_capped"
+        );
+        // One below the count present: a file remained, so capped.
+        let (files2, caps2) =
+            collect_regular_files(&root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH, 2)
+                .unwrap_or_else(|e| panic!("walk: {e}"));
+        assert_eq!(files2.len(), 2);
+        assert!(
+            caps2.files_capped,
+            "a remaining file must flag files_capped"
+        );
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn a_walk_cut_only_in_a_dependency_directory_is_not_reported() {
+        let root_dir = temp_root();
+        let deps = root_dir.join("node_modules");
+        fs::create_dir_all(deps.join("inner")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        fs::write(root_dir.join("app.js"), "x").unwrap_or_else(|e| panic!("write: {e}"));
+        for i in 0..5 {
+            fs::write(deps.join(format!("inner/d{i}.js")), "x")
+                .unwrap_or_else(|e| panic!("write: {e}"));
+        }
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open: {e}"));
+        // The project is searched completely, so a cut in node_modules gives no note.
+        let (files, caps) =
+            collect_regular_files(&root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH, 3)
+                .unwrap_or_else(|e| panic!("walk: {e}"));
+        assert!(files.contains(&"app.js".to_owned()), "{files:?}");
+        assert!(!caps.files_capped && !caps.dirs_capped && !caps.depth_capped);
+        // A search of node_modules itself reports the cut.
+        let (_, caps) =
+            collect_regular_files(&root, &deps, "node_modules", DEFAULT_RO_MAX_WALK_DEPTH, 3)
+                .unwrap_or_else(|e| panic!("walk: {e}"));
+        assert!(caps.files_capped);
         let _ = fs::remove_dir_all(&root_dir);
     }
 }

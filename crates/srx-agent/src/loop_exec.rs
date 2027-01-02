@@ -39,9 +39,9 @@ use srx_proto::{
 use srx_store::TurnCheckpointStore;
 use srx_sys::ConfinedDir;
 use srx_sys::workspace_ro::{
-    HARD_MAX_RO_GLOB_RESULTS, HARD_MAX_RO_GREP_MATCHES, HARD_MAX_RO_LIST_ENTRIES,
-    HARD_MAX_RO_READ_BYTES, MAX_GREP_LINE_BYTES, glob_files_ro, grep_search_ro, list_dir_ro,
-    read_file_ro,
+    DEFAULT_RO_MAX_WALK_DEPTH, GrepSearchRo, HARD_MAX_RO_GLOB_RESULTS, HARD_MAX_RO_GREP_MATCHES,
+    HARD_MAX_RO_LIST_ENTRIES, HARD_MAX_RO_READ_BYTES, MAX_GREP_LINE_BYTES, MAX_RO_WALK_DIRS,
+    MAX_RO_WALK_FILES, glob_files_ro, grep_search_ro, list_dir_ro, read_file_ro,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1444,11 +1444,19 @@ impl BuiltinWorkspaceTools {
             Err(e) => return (false, e),
         };
         // Scan up to the hard per-file cap so matches past 256 KiB are found.
-        let mut matches =
-            match grep_search_ro(&root, pattern, rel, display + 1, HARD_MAX_RO_READ_BYTES) {
-                Ok(m) => m,
-                Err(e) => return (false, Self::format_ro_err(e)),
-            };
+        let GrepSearchRo {
+            mut matches,
+            skipped_utf16,
+            lossy_non_utf8,
+            truncated_large,
+            truncated_lines,
+            walk_files_capped,
+            walk_dirs_capped,
+            walk_depth_capped,
+        } = match grep_search_ro(&root, pattern, rel, display + 1, HARD_MAX_RO_READ_BYTES) {
+            Ok(m) => m,
+            Err(e) => return (false, Self::format_ro_err(e)),
+        };
         let more = matches.len() > display;
         matches.truncate(display);
         let formatted: Vec<String> = matches
@@ -1456,9 +1464,50 @@ impl BuiltinWorkspaceTools {
             .map(|m| format!("{}:{}: {}", m.rel_path, m.line_no, m.line))
             .collect();
         let (redacted, _) = cached_secret_matcher().redact(&formatted.join("\n"));
-        let note = more.then(|| {
-            format!("[grep: more matches exist; showing the first {display}; narrow the pattern or path]")
-        });
+        let mut notes: Vec<String> = Vec::new();
+        if more {
+            notes.push(format!(
+                "[grep: more matches exist; showing the first {display}; narrow the pattern or path]"
+            ));
+        }
+        if skipped_utf16 > 0 {
+            notes.push(format!(
+                "[grep: {skipped_utf16} UTF-16 file(s) skipped; matches there are not shown]"
+            ));
+        }
+        if truncated_large > 0 {
+            let limit_mib = HARD_MAX_RO_READ_BYTES / (1024 * 1024);
+            notes.push(format!(
+                "[grep: {truncated_large} file(s) larger than the {limit_mib} MiB read limit; only the first part was searched, so later matches are not shown]"
+            ));
+        }
+        if lossy_non_utf8 > 0 {
+            notes.push(format!(
+                "[grep: {lossy_non_utf8} file(s) were not valid UTF-8 (for example Latin-1); they were searched with replacement characters, so non-ASCII matches there may be missed]"
+            ));
+        }
+        if truncated_lines > 0 {
+            notes.push(format!(
+                "[grep: {truncated_lines} matched line(s) were cut to {MAX_GREP_LINE_BYTES} bytes in the output; the match is real but the shown line is shortened]"
+            ));
+        }
+        if walk_files_capped || walk_dirs_capped || walk_depth_capped {
+            let mut limits: Vec<String> = Vec::new();
+            if walk_files_capped {
+                limits.push(format!("files {MAX_RO_WALK_FILES}"));
+            }
+            if walk_dirs_capped {
+                limits.push(format!("folders {MAX_RO_WALK_DIRS}"));
+            }
+            if walk_depth_capped {
+                limits.push(format!("depth {DEFAULT_RO_MAX_WALK_DEPTH}"));
+            }
+            let limits = limits.join(", ");
+            notes.push(format!(
+                "[grep: the file walk stopped at a safety limit ({limits}); some files were not searched]"
+            ));
+        }
+        let note = (!notes.is_empty()).then(|| notes.join("\n"));
         (true, Self::with_note(note, redacted))
     }
 
@@ -2068,7 +2117,7 @@ fn builtin_dts_stubs(mode: AgentMode, egress: EgressTier, query_lower: &str) -> 
         ),
         (
             "grep_search",
-            "declare function grep_search(args: { pattern: string; path?: string; limit?: number }): string; // [read-only]",
+            "declare function grep_search(args: { pattern: string; path?: string; limit?: number }): string; // [read-only] case-sensitive literal match, no regex",
             true,
             false,
         ),
@@ -6552,6 +6601,169 @@ mod batch_ag_tests {
         let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "DEEPNEEDLE" }));
         assert!(ok, "grep failed: {out}");
         assert!(out.contains("DEEPNEEDLE"), "match past 256 KiB not found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_reports_utf16_files_skipped() {
+        let root = temp_dir("grep-utf16");
+        std::fs::write(root.join("plain.rs"), "fn f() { /* needle */ }\n")
+            .unwrap_or_else(|e| panic!("write plain: {e}"));
+        let mut wide = vec![0xFFu8, 0xFE];
+        for u in "needle in utf16\n".encode_utf16() {
+            wide.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(root.join("wide.txt"), &wide).unwrap_or_else(|e| panic!("write utf16: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "needle" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            out.contains("plain.rs"),
+            "UTF-8 match must be present: {out}"
+        );
+        assert!(
+            out.contains("UTF-16 file(s) skipped"),
+            "missing UTF-16 skip note: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_flags_a_limit_when_the_only_match_is_utf16() {
+        let root = temp_dir("grep-utf16-only");
+        let mut wide = vec![0xFFu8, 0xFE];
+        for u in "needle only here\n".encode_utf16() {
+            wide.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(root.join("wide.txt"), &wide).unwrap_or_else(|e| panic!("write utf16: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "needle" }));
+        assert!(ok, "grep failed: {out}");
+        // No UTF-8 match, but the caller learns a file was not searched, so the
+        // empty result reads as a limit, not a truthful "no match".
+        assert!(
+            out.contains("UTF-16 file(s) skipped"),
+            "an empty result must still flag the skipped UTF-16 file: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_skips_a_non_bom_binary_file_silently() {
+        let root = temp_dir("grep-binary-silent");
+        std::fs::write(root.join("plain.rs"), "fn f() { /* needle */ }\n")
+            .unwrap_or_else(|e| panic!("write plain: {e}"));
+        // A binary blob with NUL bytes but no UTF-16 byte order mark, like an
+        // image or object file. It must be skipped with no note.
+        std::fs::write(
+            root.join("blob.bin"),
+            [0x89u8, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02, 0x00, 0xFF],
+        )
+        .unwrap_or_else(|e| panic!("write blob: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "needle" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            out.contains("plain.rs"),
+            "the UTF-8 match must be present: {out}"
+        );
+        assert!(
+            !out.contains("skipped"),
+            "a non-BOM binary file must be skipped silently: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_reports_a_file_over_the_read_limit() {
+        let root = temp_dir("grep-over-read-limit");
+        // One line of 'a' longer than the 1 MiB per-file read cap, then the
+        // needle. The needle sits past the cap, so the walk never reads it.
+        let mut body = vec![b'a'; (HARD_MAX_RO_READ_BYTES as usize) + 4096];
+        body.extend_from_slice(b"\nOVERLIMITNEEDLE\n");
+        std::fs::write(root.join("big.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "OVERLIMITNEEDLE" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            !out.contains("OVERLIMITNEEDLE"),
+            "a needle past the read cap must not appear as a match: {out}"
+        );
+        assert!(
+            out.contains("read limit"),
+            "an over-limit file must be reported, not silent: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_reports_a_latin1_file_searched_lossily() {
+        let root = temp_dir("grep-latin1");
+        // 0xE9 is 'e-acute' in Latin-1 and is not valid UTF-8. The file has no
+        // NUL byte, so the walk does not skip it; it searches it lossily.
+        let mut body = b"caf".to_vec();
+        body.push(0xE9);
+        body.extend_from_slice(b" holds LATINNEEDLE here\n");
+        std::fs::write(root.join("latin1.txt"), &body).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "LATINNEEDLE" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            out.contains("latin1.txt"),
+            "the ASCII match must still be found: {out}"
+        );
+        assert!(
+            out.contains("not valid UTF-8"),
+            "a non-UTF-8 file must be reported: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_reports_a_long_matched_line_shortened() {
+        let root = temp_dir("grep-long-line");
+        // A single matched line longer than the output limit for a line.
+        let mut line = String::from("LONGLINENEEDLE ");
+        line.push_str(&"x".repeat(MAX_GREP_LINE_BYTES + 1000));
+        line.push('\n');
+        std::fs::write(root.join("long.txt"), &line).unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "LONGLINENEEDLE" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            out.contains("long.txt"),
+            "the match must be reported: {out}"
+        );
+        assert!(
+            out.contains("cut to"),
+            "a shortened match line must be reported: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_reports_the_walk_stopping_at_depth() {
+        let root = temp_dir("grep-walk-depth");
+        // Nest directories past the depth safety limit and hide the needle at
+        // the bottom, so the walk cannot reach it.
+        let mut deep = root.clone();
+        for _ in 0..(DEFAULT_RO_MAX_WALK_DEPTH + 4) {
+            deep = deep.join("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("mkdir deep: {e}"));
+        std::fs::write(deep.join("hidden.txt"), "DEPTHNEEDLE\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let tools = BuiltinWorkspaceTools::new(&root).unwrap_or_else(|e| panic!("tools: {e}"));
+        let (ok, out) = tools.tool_grep_files(&serde_json::json!({ "pattern": "DEPTHNEEDLE" }));
+        assert!(ok, "grep failed: {out}");
+        assert!(
+            !out.contains("DEPTHNEEDLE"),
+            "the too-deep needle is expectedly unreachable: {out}"
+        );
+        assert!(
+            out.contains("safety limit"),
+            "the walk must report it stopped at a limit: {out}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

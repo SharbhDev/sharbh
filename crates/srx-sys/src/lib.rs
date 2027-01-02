@@ -129,8 +129,8 @@ pub use update_state::{
 };
 pub use workspace_ro::{
     DEFAULT_RO_MAX_GLOB_RESULTS, DEFAULT_RO_MAX_GREP_MATCHES, DEFAULT_RO_MAX_LIST_ENTRIES,
-    DEFAULT_RO_MAX_READ_BYTES, DEFAULT_RO_MAX_WALK_DEPTH, GrepMatchRo, ReadFileRoOutput,
-    glob_files_ro, grep_search_ro, is_denied_ro_path, list_dir_ro, read_file_ro,
+    DEFAULT_RO_MAX_READ_BYTES, DEFAULT_RO_MAX_WALK_DEPTH, GrepMatchRo, GrepSearchRo,
+    ReadFileRoOutput, glob_files_ro, grep_search_ro, is_denied_ro_path, list_dir_ro, read_file_ro,
 };
 
 /// Typed error returned by `srx-sys` OS adapters.

@@ -1,0 +1,2 @@
+section: Fixed
+* `grep_search` now tells the caller when a result is incomplete. It reports UTF-16 text files skipped (other binary files are skipped silently, as before), files that are not valid UTF-8 such as Latin-1, and files over the 1 MiB read limit. It also reports match lines shortened in the output and a directory walk that hit a files, folders, or depth limit. Before, each case dropped matches with no sign, so "no match" was not always true. A walk that stops only inside `node_modules`, `target`, `.venv`, or `venv` is not reported.
