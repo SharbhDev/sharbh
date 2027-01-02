@@ -21199,3 +21199,72 @@ fn worktree_prefer_main_repo_persists_across_snapshot_and_syncs_scope() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn gpui_sublime_wave7d_workspace_search_seed_replace_in_files_and_clear()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "sharbh_gpui_sublime_wave7d_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/a.rs"), "fn needle_7d() {}\n")?;
+    std::fs::write(dir.join("src/b.rs"), "let x = needle_7d();\n")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/a.rs")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursors = srx_editor::MultiCursorState::new(srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(3),
+            head: srx_editor::CharOffset(12),
+            preferred_col: None,
+        });
+    }
+    view.sidebar_collapsed = true;
+
+    // Cmd/Ctrl+Shift+F reveals sidebar, activates Search view, seeds selection, and searches.
+    assert!(view.handle_key_input_full("f", None, true, false, true, false));
+    assert!(!view.sidebar_collapsed);
+    assert_eq!(view.activity_bar_view, ActivityBarView::Search);
+    assert_eq!(view.active_input, InputTarget::WorkspaceSearch);
+    assert_eq!(view.workspace.workspace_search_query, "needle_7d");
+    assert_eq!(view.workspace.workspace_search_matches.len(), 2);
+
+    // Cmd/Ctrl+Shift+H opens Replace in Files focusing EditorReplace.
+    assert!(view.handle_key_input_full("h", None, true, false, true, false));
+    assert_eq!(view.active_input, InputTarget::EditorReplace);
+
+    // clear_workspace_search wipes query, hits, and WorkspaceSearch focus.
+    view.active_input = InputTarget::WorkspaceSearch;
+    view.clear_workspace_search();
+    assert!(view.workspace.workspace_search_query.is_empty());
+    assert!(view.workspace.workspace_search_matches.is_empty());
+    assert_eq!(view.active_input, InputTarget::None);
+
+    // Kiosk TV stays read-only on Cmd/Ctrl+Shift+H (blocked by INV-SURF-10 and helper guard).
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(!kiosk.handle_key_input_full("h", None, true, false, true, false));
+    assert_ne!(kiosk.active_input, InputTarget::EditorReplace);
+    kiosk.open_workspace_search(true);
+    assert_eq!(kiosk.active_input, InputTarget::WorkspaceSearch);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -1023,12 +1023,12 @@ impl SharbhDesktopView {
             };
             return true;
         }
-        if mod_primary && shift && lower_key == "f" {
-            self.active_stage_overlay = None;
-            self.activity_bar_view = crate::gpui_app::ActivityBarView::Search;
-            self.sidebar_collapsed = false;
-            self.active_input = InputTarget::WorkspaceSearch;
-            self.status_message = "Workspace search active. Type query and press Enter.".to_owned();
+        if mod_primary && shift && !alt && lower_key == "f" {
+            self.open_workspace_search(false);
+            return true;
+        }
+        if mod_primary && shift && !alt && lower_key == "h" {
+            self.open_workspace_search(true);
             return true;
         }
         if mod_primary && shift && !alt && lower_key == "y" {

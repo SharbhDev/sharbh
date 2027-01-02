@@ -5369,11 +5369,8 @@ impl SharbhDesktopView {
         Ok(changed)
     }
 
-    /// Opens the inline Find bar, auto-seeding from a single-line selection if present.
-    pub fn open_editor_find(&mut self) {
-        self.active_stage_overlay = None;
-        self.active_input = InputTarget::EditorFind;
-        let seeded = self.workspace.active_doc.as_ref().and_then(|doc| {
+    fn selected_single_line_find_seed(&self) -> Option<String> {
+        self.workspace.active_doc.as_ref().and_then(|doc| {
             let sel = doc.cursors.selections.get(doc.cursors.primary)?;
             if sel.is_empty() {
                 return None;
@@ -5389,7 +5386,44 @@ impl SharbhDesktopView {
                 return None;
             }
             Some(text)
-        });
+        })
+    }
+
+    /// Opens Project Find / Replace in Files, reveals the Search sidebar, and seeds selection.
+    pub fn open_workspace_search(&mut self, focus_replace: bool) {
+        self.active_stage_overlay = None;
+        self.activity_bar_view = crate::gpui_app::ActivityBarView::Search;
+        self.sidebar_collapsed = false;
+        if let Some(target) = self.selected_single_line_find_seed() {
+            self.workspace.workspace_search_query = target;
+            let _ = self.run_workspace_search();
+        }
+        if focus_replace && !self.shell.is_kiosk_tv() {
+            self.active_input = InputTarget::EditorReplace;
+            self.status_message =
+                "Replace in files active. Type replacement and click Replace All.".to_owned();
+        } else {
+            self.active_input = InputTarget::WorkspaceSearch;
+            self.status_message = "Workspace search active. Type query and press Enter.".to_owned();
+        }
+    }
+
+    /// Clears Project Search query, cached hits, and active WorkspaceSearch focus.
+    pub fn clear_workspace_search(&mut self) {
+        self.workspace.workspace_search_query.clear();
+        self.workspace.workspace_search_matches.clear();
+        self.workspace.workspace_search_truncated = false;
+        if self.active_input == InputTarget::WorkspaceSearch {
+            self.active_input = InputTarget::None;
+        }
+        self.status_message = "Workspace search cleared.".to_owned();
+    }
+
+    /// Opens the inline Find bar, auto-seeding from a single-line selection if present.
+    pub fn open_editor_find(&mut self) {
+        self.active_stage_overlay = None;
+        self.active_input = InputTarget::EditorFind;
+        let seeded = self.selected_single_line_find_seed();
         if let Some(target) = seeded {
             self.editor_find_buf = target.clone();
             self.search_active_document(&target);

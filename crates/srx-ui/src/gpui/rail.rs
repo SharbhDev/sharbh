@@ -1964,13 +1964,29 @@ pub fn render_rail(
             |el| {
                 let match_count = view.workspace.workspace_search_matches.len();
                 let cs = view.workspace.workspace_search_case_sensitive;
-                let query_summary = if view.editor_replace_buf.is_empty() {
-                    format!("Query: {}", view.workspace.workspace_search_query)
+                let query_focused = view.active_input == InputTarget::WorkspaceSearch;
+                let replace_focused = view.active_input == InputTarget::EditorReplace;
+                let query_text = if view.workspace.workspace_search_query.is_empty() {
+                    if query_focused {
+                        "Find: |".to_owned()
+                    } else {
+                        "Find: click to type...".to_owned()
+                    }
+                } else if query_focused {
+                    format!("Find: {}|", view.workspace.workspace_search_query)
                 } else {
-                    format!(
-                        "Query: {} -> {}",
-                        view.workspace.workspace_search_query, view.editor_replace_buf
-                    )
+                    format!("Find: {}", view.workspace.workspace_search_query)
+                };
+                let replace_text = if view.editor_replace_buf.is_empty() {
+                    if replace_focused {
+                        "Replace: |".to_owned()
+                    } else {
+                        "Replace: click to type...".to_owned()
+                    }
+                } else if replace_focused {
+                    format!("Replace: {}|", view.editor_replace_buf)
+                } else {
+                    format!("Replace: {}", view.editor_replace_buf)
                 };
                 let mut hits = div().flex().flex_col().gap_0p5();
                 for (idx, hit) in view
@@ -2098,19 +2114,91 @@ pub fn render_rail(
                                                     }))
                                                     .child("Replace All"),
                                             )
-                                        }),
+                                        })
+                                        .child(
+                                            div()
+                                                .id("rail-search-clear")
+                                                .debug_selector(|| "rail-search-clear".to_owned())
+                                                .px_1()
+                                                .py_0p5()
+                                                .rounded(px(chip_r))
+                                                .bg(rgba8(chrome.bg_recessed))
+                                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                                .text_xs()
+                                                .text_color(rgba8(chrome.fg_muted))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clear_workspace_search();
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        ),
                                 ),
                         )
                         .child(
                             div()
+                                .id("rail-search-query-focus")
+                                .debug_selector(|| "rail-search-query-focus".to_owned())
+                                .mx_2()
                                 .px_2()
+                                .py_0p5()
+                                .rounded(px(row_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .border_1()
+                                .border_color(rgba8(if query_focused {
+                                    chrome.accent_primary
+                                } else {
+                                    border
+                                }))
                                 .text_xs()
-                                .text_color(rgba8(chrome.fg_muted))
+                                .text_color(rgba8(if query_focused {
+                                    chrome.fg_primary
+                                } else {
+                                    chrome.fg_secondary
+                                }))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(query_summary),
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.focus_input(InputTarget::WorkspaceSearch);
+                                    cx.notify();
+                                }))
+                                .child(query_text),
                         )
+                        .when(!kiosk, |panel| {
+                            panel.child(
+                                div()
+                                    .id("rail-search-replace-focus")
+                                    .debug_selector(|| "rail-search-replace-focus".to_owned())
+                                    .mx_2()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(row_r))
+                                    .bg(rgba8(chrome.bg_recessed))
+                                    .border_1()
+                                    .border_color(rgba8(if replace_focused {
+                                        chrome.accent_primary
+                                    } else {
+                                        border
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgba8(if replace_focused {
+                                        chrome.fg_primary
+                                    } else {
+                                        chrome.fg_secondary
+                                    }))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.focus_input(InputTarget::EditorReplace);
+                                        cx.notify();
+                                    }))
+                                    .child(replace_text),
+                            )
+                        })
                         .child(hits),
                 )
             },

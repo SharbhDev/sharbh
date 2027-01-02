@@ -2415,6 +2415,64 @@ mod tests {
         );
         assert_eq!(big_draft, Err(SRX_MOBILE_ERR_INTERNAL));
 
+        let wave7d_apply = call_frame(
+            handle,
+            &MobileRequest::EditorFrame {
+                frame: crate::EditorFrameRequest::ApplyOp {
+                    doc_id: doc_id.clone(),
+                    base_rev: 1,
+                    op_bytes: b"fn mobile_find() {}\nlet x = mobile_find();\n".to_vec(),
+                },
+            },
+        )
+        .map_err(|c| format!("wave7d apply err {c}"))?;
+        assert!(matches!(
+            wave7d_apply,
+            MobileResponse::EditorFrameReply {
+                response: crate::EditorFrameResponse::Ack { rev: 2, .. },
+                viewport: Some(_),
+            }
+        ));
+        let find_reply = call_frame(
+            handle,
+            &MobileRequest::EditorFrame {
+                frame: crate::EditorFrameRequest::Find {
+                    doc_id: doc_id.clone(),
+                    query: "mobile_find".to_owned(),
+                    case_sensitive: true,
+                    whole_word: true,
+                },
+            },
+        )
+        .map_err(|c| format!("find frame err {c}"))?;
+        assert!(matches!(
+            find_reply,
+            MobileResponse::EditorFrameReply {
+                response: crate::EditorFrameResponse::FindResult {
+                    total_matches: 2,
+                    active_index: 1,
+                    ..
+                },
+                viewport: Some(_),
+            }
+        ));
+        let status_reply = call_frame(
+            handle,
+            &MobileRequest::EditorFrame {
+                frame: crate::EditorFrameRequest::GetStatus {
+                    doc_id: doc_id.clone(),
+                },
+            },
+        )
+        .map_err(|c| format!("status frame err {c}"))?;
+        assert!(matches!(
+            status_reply,
+            MobileResponse::EditorFrameReply {
+                response: crate::EditorFrameResponse::Status(ref st),
+                viewport: None,
+            } if st.find_matches == 2 && st.line == 1 && st.rev == 2
+        ));
+
         assert_eq!(
             srx_mobile_lifecycle(handle, LifecyclePhase::SuspendNow as u8),
             SRX_MOBILE_OK
