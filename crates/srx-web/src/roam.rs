@@ -58,7 +58,7 @@ pub fn add_csrf_token(html: &str, csrf_token: &str) -> String {
     out
 }
 
-fn page_shell(title: &str, body: &str) -> String {
+fn page_shell_with_main(title: &str, main_class: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -71,6 +71,7 @@ fn page_shell(title: &str, body: &str) -> String {
 <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">SR</span>SHARBH ROAM <span class=\"badge badge-ok\">0 B JS</span></a>\
 <nav class=\"nav-primary\" aria-label=\"Roam navigation\">\
 <a href=\"/roam\">Home</a>\
+<a href=\"/roam?app=coding\">Coding</a>\
 <a href=\"/places\">Places</a>\
 <a href=\"/roam/plugins\">Plugins</a>\
 <a href=\"/roam/docs\">Docs</a>\
@@ -85,10 +86,508 @@ fn page_shell(title: &str, body: &str) -> String {
 <a href=\"/tv\">TV</a>\
 </nav>\
 </div></header>\
-<main class=\"wrap srx-prose\">{body}</main>\
+<main class=\"{main_class}\">{body}</main>\
 <footer class=\"footer\">Sharbh Roam &middot; Apache-2.0 &middot; 0 Cookies &middot; 0 Web Storage &middot; 0 B JS</footer>\
 </body></html>",
         esc(title)
+    )
+}
+
+fn page_shell(title: &str, body: &str) -> String {
+    page_shell_with_main(title, "wrap srx-prose", body)
+}
+
+fn page_shell_wide(title: &str, body: &str) -> String {
+    page_shell_with_main(title, "roam-shell", body)
+}
+
+/// Returns the built-in zero-JS Roam web apps (`home` and `coding`).
+#[must_use]
+pub fn builtin_roam_apps() -> [srx_proto::RoamAppSpecDto; 2] {
+    [
+        srx_proto::RoamAppSpecDto {
+            app_id: "home".to_owned(),
+            title: "Home".to_owned(),
+            listed: true,
+            custom_chrome: false,
+            extend_into_title_bar: false,
+        },
+        srx_proto::RoamAppSpecDto {
+            app_id: "coding".to_owned(),
+            title: "Coding".to_owned(),
+            listed: true,
+            custom_chrome: false,
+            extend_into_title_bar: false,
+        },
+    ]
+}
+
+/// Resolves which Roam web app renders using `srx_kit::roam::pick_app` precedence.
+#[must_use]
+pub fn resolve_roam_web_app(
+    explicit_view: Option<&str>,
+    explicit_app: Option<&str>,
+    start_app: &str,
+) -> Option<&'static str> {
+    let apps = builtin_roam_apps();
+    match srx_kit::roam::pick_app(&apps, explicit_view, explicit_app, &[], Some(start_app))?
+        .app_id
+        .as_str()
+    {
+        "coding" => Some("coding"),
+        "home" => Some("home"),
+        _ => None,
+    }
+}
+
+/// View model backing the unified zero-JS Pi Roam web workspace (`GET /roam`).
+pub struct RoamWorkspaceView<'a> {
+    pub active_app_id: &'a str,
+    pub start_app: &'a str,
+    pub chat_mode: &'a str,
+    pub selected_place_id: &'a str,
+    pub places: &'a [srx_proto::RoamPlaceDto],
+    pub things: &'a [srx_proto::RoamThingDto],
+    pub sessions: &'a [srx_proto::ChatSessionRecord],
+    pub active_session: Option<&'a srx_proto::ChatSessionDetailResp>,
+    pub steps_info: Option<&'a srx_proto::RoamStepsInfoResp>,
+    pub pending_inbox_count: usize,
+    pub completed_mask: u32,
+}
+
+fn short_session_label(s: &srx_proto::ChatSessionRecord) -> String {
+    let t = s.title.trim();
+    if !t.is_empty() {
+        return t.to_owned();
+    }
+    let prefix: String = s.session_id.chars().take(8).collect();
+    if prefix.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        format!("Session {prefix}")
+    }
+}
+
+fn roam_query_url(app: &str, place_id: &str, session_id: Option<&str>) -> String {
+    let mut url = format!(
+        "/roam?app={}&amp;place={}",
+        pct_encode_query(app),
+        pct_encode_query(place_id)
+    );
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        url.push_str("&amp;session=");
+        url.push_str(&pct_encode_query(sid));
+    }
+    url
+}
+
+fn roam_query_raw(app: &str, place_id: &str, session_id: Option<&str>) -> String {
+    let mut url = format!(
+        "/roam?app={}&place={}",
+        pct_encode_query(app),
+        pct_encode_query(place_id)
+    );
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        url.push_str("&session=");
+        url.push_str(&pct_encode_query(sid));
+    }
+    url
+}
+
+/// Renders the unified zero-JS Pi Roam workspace (`Home` or `Coding` with Places/Sessions sidebar).
+#[must_use]
+pub fn render_roam_workspace_live(view: &RoamWorkspaceView<'_>) -> String {
+    let active_app = if view.active_app_id == "coding" {
+        "coding"
+    } else {
+        "home"
+    };
+    let active_sid = view.active_session.map(|s| s.session.session_id.as_str());
+    let place_q = pct_encode_query(view.selected_place_id);
+    let return_to = roam_query_raw(active_app, view.selected_place_id, active_sid);
+    let resolved_things =
+        srx_kit::roam::resolve_inherited_things(view.places, view.things, view.selected_place_id);
+    let norm_mode = match view.chat_mode.trim().to_ascii_lowercase().as_str() {
+        "people" => "people",
+        "agent" => "agent",
+        _ => "auto",
+    };
+
+    // Sidebar: Places
+    let mut places_html = String::new();
+    let mut active_places: Vec<&srx_proto::RoamPlaceDto> =
+        view.places.iter().filter(|p| !p.archived).collect();
+    active_places.sort_by_key(|p| (p.place_id != "global", !p.pinned, p.title.as_str()));
+    for p in active_places.iter().take(24) {
+        let active_cls = if p.place_id == view.selected_place_id {
+            "roam-tree-item roam-tree-active"
+        } else {
+            "roam-tree-item"
+        };
+        let badge = if p.pinned {
+            "<span class=\"roam-badge\">pinned</span>"
+        } else {
+            ""
+        };
+        places_html.push_str(&format!(
+            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span>{badge}</a></li>",
+            roam_query_url(active_app, &p.place_id, active_sid),
+            esc(&p.title)
+        ));
+    }
+    if places_html.is_empty() {
+        places_html.push_str(&format!(
+            "<li><a class=\"roam-tree-item roam-tree-active\" href=\"{}\"><span>Global</span><span class=\"roam-badge\">pinned</span></a></li>",
+            roam_query_url(active_app, "global", active_sid)
+        ));
+    }
+
+    // Sidebar: Sessions
+    let mut sessions_html = String::new();
+    for s in view.sessions.iter().filter(|s| !s.archived).take(12) {
+        let target_place = view
+            .places
+            .iter()
+            .find(|p| !p.archived && p.place_id == s.session_id)
+            .map(|p| p.place_id.as_str())
+            .unwrap_or(view.selected_place_id);
+        let active_cls = if active_sid == Some(s.session_id.as_str()) {
+            "roam-tree-item roam-tree-active"
+        } else {
+            "roam-tree-item"
+        };
+        sessions_html.push_str(&format!(
+            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span></a></li>",
+            roam_query_url("coding", target_place, Some(&s.session_id)),
+            esc(&short_session_label(s))
+        ));
+    }
+    if sessions_html.is_empty() {
+        sessions_html.push_str("<li><span class=\"roam-tree-item\">No sessions yet</span></li>");
+    }
+
+    let sidebar_html = format!(
+        "<aside class=\"roam-sidebar\" aria-label=\"Roam workspace sidebar\">\
+<section><h2>Places</h2><ul class=\"roam-tree\">{places_html}</ul>\
+<form method=\"post\" action=\"/places/create\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"parent_id\" value=\"{place_e}\">\
+<input type=\"hidden\" name=\"return_to\" value=\"{ret_e}\">\
+<input name=\"title\" placeholder=\"New place...\" required>\
+<button type=\"submit\">+</button></form></section>\
+<section><h2>Sessions</h2><ul class=\"roam-tree\">{sessions_html}</ul>\
+<form method=\"post\" action=\"/roam/session/new\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"parent_place_id\" value=\"{place_e}\">\
+<button type=\"submit\">+ New Session</button></form></section>\
+<section><h2>Tools</h2><ul class=\"roam-tree\">\
+<li><a class=\"roam-tree-item\" href=\"/inbox\"><span>Inbox</span><span class=\"roam-badge\">{inbox}</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/places?place={place_q}&amp;all=1\"><span>Places &amp; Things</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/canvas?place={place_q}\"><span>Canvas</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/widgets\"><span>Widgets</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/search?place={place_q}\"><span>Search</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/roam/plugins\"><span>Plugins</span></a></li>\
+<li><a class=\"roam-tree-item\" href=\"/roam/docs\"><span>Docs</span></a></li>\
+</ul></section></aside>",
+        place_e = esc(view.selected_place_id),
+        ret_e = esc(&return_to),
+        inbox = view.pending_inbox_count,
+    );
+
+    // Appbar with Home/Coding switcher and Chat Mode controls
+    let home_cls = if active_app == "home" {
+        "roam-tab roam-tab-active"
+    } else {
+        "roam-tab"
+    };
+    let coding_cls = if active_app == "coding" {
+        "roam-tab roam-tab-active"
+    } else {
+        "roam-tab"
+    };
+    let mut mode_buttons = String::new();
+    for (mode_id, label) in [("auto", "Auto"), ("people", "People"), ("agent", "Agent")] {
+        let btn_cls = if norm_mode == mode_id {
+            "roam-tab roam-tab-active"
+        } else {
+            "roam-tab"
+        };
+        mode_buttons.push_str(&format!(
+            "<form method=\"post\" action=\"/roam/chat-mode\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"mode\" value=\"{mode_id}\">\
+<input type=\"hidden\" name=\"return_to\" value=\"{}\">\
+<button type=\"submit\" class=\"{btn_cls}\">{label}</button></form>",
+            esc(&return_to)
+        ));
+    }
+    let place_title = view
+        .places
+        .iter()
+        .find(|p| p.place_id == view.selected_place_id)
+        .map(|p| p.title.as_str())
+        .unwrap_or(view.selected_place_id);
+    let appbar_html = format!(
+        "<div class=\"roam-appbar\">\
+<div class=\"roam-tabs\" role=\"navigation\" aria-label=\"Roam apps\">\
+<a class=\"{home_cls}\" href=\"{}\">Home</a>\
+<a class=\"{coding_cls}\" href=\"{}\">Coding</a>\
+<span class=\"roam-badge\">{} ({} thing(s))</span>\
+</div>\
+<div class=\"roam-mode-group\" aria-label=\"Chat mode\">{mode_buttons}</div>\
+</div>",
+        roam_query_url("home", view.selected_place_id, active_sid),
+        roam_query_url("coding", view.selected_place_id, active_sid),
+        esc(place_title),
+        resolved_things.len()
+    );
+
+    let main_body = if active_app == "coding" {
+        let mut instr_items = String::new();
+        for rt in resolved_things
+            .iter()
+            .filter(|rt| rt.thing.kind == srx_proto::RoamThingKind::Instructions)
+        {
+            let inh = match rt.inherited_from.as_deref() {
+                Some(src) => format!(
+                    " <span class=\"roam-badge\">[inherited from {}]</span>",
+                    esc(src)
+                ),
+                None => String::new(),
+            };
+            instr_items.push_str(&format!(
+                "<li><strong>{}</strong>{inh}</li>",
+                esc(&rt.thing.title)
+            ));
+        }
+        if instr_items.is_empty() {
+            instr_items.push_str("<li>No effective Instructions Things for this Place.</li>");
+        }
+        let context_card = format!(
+            "<section class=\"roam-card\"><details><summary>Place Instructions ({})</summary>\
+<ul>{instr_items}</ul>\
+<p><a href=\"/places?place={place_q}&amp;all=1\">Manage Things for {}</a></p></details></section>",
+            resolved_things
+                .iter()
+                .filter(|rt| rt.thing.kind == srx_proto::RoamThingKind::Instructions)
+                .count(),
+            esc(place_title)
+        );
+
+        let (session_heading, messages_html, sid_hidden, sid_value) = match view.active_session {
+            Some(detail) => {
+                let mut log = String::new();
+                for node in &detail.nodes {
+                    let role_norm = node.role.trim().to_ascii_lowercase();
+                    let cls = if role_norm == "user" {
+                        "roam-msg roam-msg-user"
+                    } else {
+                        "roam-msg roam-msg-assistant"
+                    };
+                    let model_badge = node
+                        .model_id
+                        .as_deref()
+                        .filter(|m| !m.trim().is_empty())
+                        .map(|m| format!("<span class=\"roam-badge\">{}</span>", esc(m)))
+                        .unwrap_or_default();
+                    log.push_str(&format!(
+                        "<article class=\"{cls}\"><div class=\"roam-msg-meta\">\
+<span>Turn {}</span><span>{}</span>{model_badge}</div>\
+<p class=\"roam-msg-body\">{}</p></article>",
+                        node.turn_index,
+                        esc(&role_norm),
+                        esc(&node.content)
+                    ));
+                }
+                if log.is_empty() {
+                    log.push_str("<p>No messages yet. Send the first message below.</p>");
+                }
+                let heading = format!(
+                    "{} <code>{}</code>",
+                    esc(&short_session_label(&detail.session)),
+                    esc(&detail.session.session_id)
+                );
+                let sid_e = esc(&detail.session.session_id);
+                (
+                    heading,
+                    log,
+                    format!("<input type=\"hidden\" name=\"session_id\" value=\"{sid_e}\">"),
+                    detail.session.session_id.as_str(),
+                )
+            }
+            None => (
+                "New Session".to_owned(),
+                "<p>Sending a message creates a new session linked to this Place.</p>".to_owned(),
+                String::new(),
+                "default",
+            ),
+        };
+        let mode_hint = if norm_mode == "people" {
+            "Chat mode: people — mention @srx, @agent, or @pi to invoke the agent."
+        } else {
+            "Chat mode: active — messages route through inherited Place instructions."
+        };
+        let chat_card = format!(
+            "<section class=\"roam-card\"><h1>{session_heading}</h1>\
+<div class=\"roam-chat-log\">{messages_html}</div>\
+<form method=\"post\" action=\"/roam/chat\" class=\"roam-composer\">\
+{sid_hidden}\
+<input type=\"hidden\" name=\"place_id\" value=\"{}\">\
+<textarea name=\"prompt\" rows=\"3\" required placeholder=\"Message this Place...\"></textarea>\
+<div class=\"roam-composer-row\">\
+<span class=\"roam-badge\">{mode_hint} (<code>{norm_mode}</code>)</span>\
+<div class=\"roam-inline-form\">\
+<label>Mode <select name=\"agent_mode\">\
+<option value=\"Build\" selected>Build</option>\
+<option value=\"Plan\">Plan</option>\
+<option value=\"General\">General</option>\
+<option value=\"Explore\">Explore</option>\
+</select></label>\
+<button type=\"submit\">Send</button>\
+</div></div></form></section>",
+            esc(view.selected_place_id)
+        );
+
+        let steps_card = match view.steps_info {
+            Some(info) => {
+                let mut step_items = String::new();
+                for s in &info.steps {
+                    step_items.push_str(&format!(
+                        "<li>#{} <strong>{}</strong> ({}) — {} ({} ms)</li>",
+                        s.step_index,
+                        esc(&s.label),
+                        esc(&s.kind),
+                        esc(&s.status),
+                        s.duration_ms
+                    ));
+                }
+                if step_items.is_empty() {
+                    step_items.push_str("<li>No steps recorded yet.</li>");
+                }
+                let sid_q = pct_encode_query(sid_value);
+                format!(
+                    "<section class=\"roam-card\">\
+<details open><summary>Steps ({})</summary><ol>{step_items}</ol></details>\
+<details><summary>Overview</summary><p>{}</p></details>\
+<details><summary>Trace</summary><p>{}</p></details>\
+<details><summary>Prompt</summary><p>{}</p></details>\
+<details><summary>Context</summary><p>{}</p></details>\
+<details><summary>Data</summary><p>{}</p></details>\
+<details><summary>Tasks</summary><p>{}</p></details>\
+<p><a href=\"/steps?session={sid_q}\">Full Steps</a> | <a href=\"/session-info?session={sid_q}\">Full Session Info</a></p>\
+</section>",
+                    info.steps.len(),
+                    esc(&info.overview),
+                    esc(&info.trace_summary),
+                    esc(&info.prompt_summary),
+                    esc(&info.context_summary),
+                    esc(&info.data_summary),
+                    esc(&info.tasks_summary)
+                )
+            }
+            None => String::new(),
+        };
+
+        let handoff_card = format!(
+            "<section class=\"roam-card\"><h2>Handoff &amp; Reset</h2>\
+<form method=\"post\" action=\"/roam/handoff\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"session_id\" value=\"{}\">\
+<input type=\"hidden\" name=\"return_to\" value=\"{}\">\
+<input name=\"summary\" required placeholder=\"Summarize context to carry forward...\">\
+<button type=\"submit\">Handoff &amp; Reset</button></form></section>",
+            esc(sid_value),
+            esc(&return_to)
+        );
+
+        format!("{context_card}{chat_card}{steps_card}{handoff_card}")
+    } else {
+        let mut steps_html = String::new();
+        for (idx, label) in ROAM_ONBOARDING_STEPS.iter().enumerate() {
+            let done = (view.completed_mask & (1u32 << idx)) != 0;
+            let mark = if done { "[done]" } else { "[todo]" };
+            let btn = if !done {
+                format!(
+                    " <form method=\"post\" action=\"/roam/onboarding/step\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"step\" value=\"{idx}\">\
+<button type=\"submit\">Complete</button></form>"
+                )
+            } else {
+                String::new()
+            };
+            steps_html.push_str(&format!("<li>{mark} {}. {}{btn}</li>", idx + 1, esc(label)));
+        }
+        let mut effective_html = String::new();
+        for rt in resolved_things.iter().take(12) {
+            let inh = match rt.inherited_from.as_deref() {
+                Some(src) => format!(
+                    " <span class=\"roam-badge\">[inherited from {}]</span>",
+                    esc(src)
+                ),
+                None => String::new(),
+            };
+            effective_html.push_str(&format!(
+                "<li>{} <span class=\"roam-badge\">{:?}</span>{inh}</li>",
+                esc(&rt.thing.title),
+                rt.thing.kind
+            ));
+        }
+        if effective_html.is_empty() {
+            effective_html.push_str("<li>No Things attached to this Place yet.</li>");
+        }
+        let mut recent_html = String::new();
+        for s in view.sessions.iter().filter(|s| !s.archived).take(6) {
+            recent_html.push_str(&format!(
+                "<li><a href=\"{}\">{}</a></li>",
+                roam_query_url("coding", view.selected_place_id, Some(&s.session_id)),
+                esc(&short_session_label(s))
+            ));
+        }
+        if recent_html.is_empty() {
+            recent_html.push_str("<li>No recent sessions.</li>");
+        }
+        format!(
+            "<section class=\"roam-card\"><h1>Sharbh Roam Home</h1>\
+<p>Start view: <code>{}</code> · Zero-JS strict CSP · Chat mode: <code>{norm_mode}</code>.</p>\
+<div class=\"roam-cards\">\
+<div class=\"roam-card\"><h2>App Launcher</h2><ul>\
+<li><a href=\"{}\">Coding Workspace</a></li>\
+<li><a href=\"/places?place={place_q}\">Places &amp; Things</a></li>\
+<li><a href=\"/canvas?place={place_q}\">Collaborative Canvas</a></li>\
+<li><a href=\"/widgets\">Declarative Widgets</a></li>\
+<li><a href=\"/inbox\">Unified Request Inbox ({})</a></li>\
+<li><a href=\"/roam/plugins\">Plugins</a></li>\
+<li><a href=\"/roam/docs\">Docs</a></li>\
+<li><a href=\"/search?place={place_q}\">Search</a></li>\
+</ul></div>\
+<div class=\"roam-card\"><h2>Effective Things in {}</h2><ul>{effective_html}</ul></div>\
+</div></section>\
+<section class=\"roam-card\"><h2>Recent Sessions</h2><ul>{recent_html}</ul>\
+<form method=\"post\" action=\"/roam/session/new\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"parent_place_id\" value=\"{}\">\
+<button type=\"submit\">Start Coding Session</button></form></section>\
+<section class=\"roam-card\"><h2>Craft Your Sharbh (12 Steps)</h2><ol>{steps_html}</ol>\
+<form method=\"post\" action=\"/roam/onboarding/step\">\
+<input type=\"hidden\" name=\"reset\" value=\"1\">\
+<button type=\"submit\">Reset Onboarding</button></form></section>\
+<section class=\"roam-card\"><h2>Handoff &amp; Reset</h2>\
+<form method=\"post\" action=\"/roam/handoff\">\
+<label>Session <input name=\"session_id\" value=\"{}\" required></label>\
+<label>Summary <input name=\"summary\" required></label>\
+<button type=\"submit\">Handoff &amp; Reset</button></form></section>",
+            esc(view.start_app),
+            roam_query_url("coding", view.selected_place_id, active_sid),
+            view.pending_inbox_count,
+            esc(place_title),
+            esc(view.selected_place_id),
+            esc(active_sid.unwrap_or("default"))
+        )
+    };
+
+    let title = if active_app == "coding" {
+        "Coding"
+    } else {
+        "Home"
+    };
+    page_shell_wide(
+        title,
+        &format!("{sidebar_html}<div class=\"roam-main\">{appbar_html}{main_body}</div>"),
     )
 }
 
@@ -1301,5 +1800,167 @@ mod roam_web_tests {
         ));
         assert!(!html.contains("<script"));
         assert!(!html.contains("style="));
+    }
+
+    #[test]
+    fn resolve_roam_web_app_honors_pick_app_precedence() {
+        assert_eq!(
+            resolve_roam_web_app(Some("places"), Some("coding"), "home"),
+            None
+        );
+        assert_eq!(
+            resolve_roam_web_app(None, Some("coding"), "home"),
+            Some("coding")
+        );
+        assert_eq!(resolve_roam_web_app(None, None, "coding"), Some("coding"));
+        assert_eq!(resolve_roam_web_app(None, None, "home"), Some("home"));
+        assert_eq!(resolve_roam_web_app(None, Some("unknown"), "home"), None);
+    }
+
+    #[test]
+    fn render_roam_workspace_live_supports_home_and_coding_zero_js() {
+        let places = [
+            srx_proto::RoamPlaceDto {
+                place_id: "global".to_owned(),
+                parent_id: None,
+                kind: srx_proto::RoamPlaceKind::Global,
+                title: "Global".to_owned(),
+                private_flag: false,
+                inherit_things: true,
+                pinned: true,
+                archived: false,
+                updated_ns: 0,
+            },
+            srx_proto::RoamPlaceDto {
+                place_id: "sess-1".to_owned(),
+                parent_id: Some("global".to_owned()),
+                kind: srx_proto::RoamPlaceKind::Session,
+                title: "Alpha Session".to_owned(),
+                private_flag: false,
+                inherit_things: true,
+                pinned: false,
+                archived: false,
+                updated_ns: 1,
+            },
+        ];
+        let things = [srx_proto::RoamThingDto {
+            thing_id: "t-inst".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamThingKind::Instructions,
+            inherit_mode: srx_proto::RoamInheritMode::Inherit,
+            title: "PureRustRule".to_owned(),
+            payload_json: r#"{"body":"Use Rust only"}"#.to_owned(),
+            updated_ns: 1,
+        }];
+        let sessions = [srx_proto::ChatSessionRecord {
+            session_id: "sess-1".to_owned(),
+            parent_session_id: None,
+            repo_id: "repo".to_owned(),
+            title: "Alpha Chat".to_owned(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "local".to_owned(),
+            sandbox_tier: "standard".to_owned(),
+            egress_tier: "airgap".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 1,
+            updated_ns: 2,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        }];
+        let detail = srx_proto::ChatSessionDetailResp {
+            session: sessions[0].clone(),
+            nodes: vec![
+                srx_proto::ChatNodeRecord {
+                    node_id: "n-1".to_owned(),
+                    session_id: "sess-1".to_owned(),
+                    turn_index: 0,
+                    role: "user".to_owned(),
+                    content: "Hello <script>bad</script>".to_owned(),
+                    model_id: None,
+                    reasoning: None,
+                    trust_rank: 3,
+                    tainted: false,
+                    payload_cas_hex: "aa".to_owned(),
+                    created_ns: 1,
+                },
+                srx_proto::ChatNodeRecord {
+                    node_id: "n-2".to_owned(),
+                    session_id: "sess-1".to_owned(),
+                    turn_index: 1,
+                    role: "assistant".to_owned(),
+                    content: "Pure Rust reply".to_owned(),
+                    model_id: Some("local-qwen".to_owned()),
+                    reasoning: None,
+                    trust_rank: 2,
+                    tainted: false,
+                    payload_cas_hex: "bb".to_owned(),
+                    created_ns: 2,
+                },
+            ],
+            inbox: Vec::new(),
+        };
+        let steps = srx_proto::RoamStepsInfoResp {
+            session_id: "sess-1".to_owned(),
+            steps: vec![srx_proto::RoamStepDto {
+                step_index: 0,
+                kind: "user".to_owned(),
+                label: "Turn 0 (user)".to_owned(),
+                status: "done".to_owned(),
+                duration_ms: 1,
+            }],
+            overview: "1 turn".to_owned(),
+            trace_summary: "trace".to_owned(),
+            prompt_summary: "prompt".to_owned(),
+            context_summary: "context".to_owned(),
+            data_summary: "data".to_owned(),
+            tasks_summary: "tasks".to_owned(),
+        };
+
+        let home_html = render_roam_workspace_live(&RoamWorkspaceView {
+            active_app_id: "home",
+            start_app: "home",
+            chat_mode: "auto",
+            selected_place_id: "sess-1",
+            places: &places,
+            things: &things,
+            sessions: &sessions,
+            active_session: Some(&detail),
+            steps_info: Some(&steps),
+            pending_inbox_count: 2,
+            completed_mask: 0b1,
+        });
+        assert!(home_html.contains("<h1>Sharbh Roam Home</h1>"));
+        assert!(home_html.contains("Start view: <code>home</code>"));
+        assert!(home_html.contains("[inherited from global]"));
+        assert!(home_html.contains("PureRustRule"));
+        assert!(home_html.contains("[done] 1."));
+        assert!(!home_html.contains("<script"));
+        assert!(!home_html.contains("style="));
+
+        let coding_html = render_roam_workspace_live(&RoamWorkspaceView {
+            active_app_id: "coding",
+            start_app: "home",
+            chat_mode: "people",
+            selected_place_id: "sess-1",
+            places: &places,
+            things: &things,
+            sessions: &sessions,
+            active_session: Some(&detail),
+            steps_info: Some(&steps),
+            pending_inbox_count: 2,
+            completed_mask: 0b1,
+        });
+        assert!(coding_html.contains("action=\"/roam/chat\""));
+        assert!(coding_html.contains("action=\"/roam/chat-mode\""));
+        assert!(coding_html.contains("[inherited from global]"));
+        assert!(coding_html.contains("Pure Rust reply"));
+        assert!(coding_html.contains("local-qwen"));
+        assert!(coding_html.contains("Turn 0 (user)"));
+        assert!(coding_html.contains("mention @srx, @agent, or @pi"));
+        assert!(coding_html.contains("&lt;script&gt;bad&lt;/script&gt;"));
+        assert!(!coding_html.contains("<script"));
+        assert!(!coding_html.contains("style="));
     }
 }

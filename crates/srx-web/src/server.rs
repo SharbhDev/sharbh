@@ -9182,30 +9182,173 @@ fn dispatch(
         }
         ("POST", "/roam") => handle_rfc_nav_post("/roam", req, cfg, auth, now_ns),
         ("GET", "/roam") => {
-            let (mask, start_app) = if let Some(sd) = cfg.state_dir.as_deref() {
-                let onb = crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamOnboardingDto>(
-                    sd,
-                    srx_proto::CMD_ROAM_ONBOARDING_SYNC,
-                    Some(&srx_proto::RoamOnboardingDto {
-                        profile_id: "default".to_owned(),
-                        ..srx_proto::RoamOnboardingDto::default()
+            let explicit_view = req
+                .query
+                .get("view")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            if let Some(view_name) = explicit_view {
+                let place_opt = req
+                    .query
+                    .get("place")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let session_opt = req
+                    .query
+                    .get("session")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let dest = match view_name.to_ascii_lowercase().as_str() {
+                    "places" => Some(match place_opt {
+                        Some(p) => format!("/places?place={}", percent_encode_workspace_query(p)),
+                        None => "/places".to_owned(),
                     }),
-                )
-                .map(|o| o.completed_mask)
+                    "canvas" => Some(match place_opt {
+                        Some(p) => format!("/canvas?place={}", percent_encode_workspace_query(p)),
+                        None => "/canvas".to_owned(),
+                    }),
+                    "search" => Some(match place_opt {
+                        Some(p) => format!("/search?place={}", percent_encode_workspace_query(p)),
+                        None => "/search".to_owned(),
+                    }),
+                    "steps" => Some(match session_opt {
+                        Some(s) => format!("/steps?session={}", percent_encode_workspace_query(s)),
+                        None => "/steps".to_owned(),
+                    }),
+                    "session-info" | "info" => Some(match session_opt {
+                        Some(s) => format!("/session-info?session={}", percent_encode_workspace_query(s)),
+                        None => "/session-info".to_owned(),
+                    }),
+                    "inbox" => Some("/inbox".to_owned()),
+                    "invites" => Some("/invites".to_owned()),
+                    "widgets" => Some("/widgets".to_owned()),
+                    "plugins" => Some("/roam/plugins".to_owned()),
+                    "docs" => Some("/roam/docs".to_owned()),
+                    "settings" => Some("/".to_owned()),
+                    _ => None,
+                };
+                return match dest {
+                    Some(target) => HttpResponse::see_other(&target),
+                    None => HttpResponse::err_html(
+                        cfg.egress,
+                        &WebError::BadRequest(format!("Unknown Roam view '{view_name}'.")),
+                    ),
+                };
+            }
+            let explicit_app = req
+                .query
+                .get("app")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let html = if let Some(sd) = cfg.state_dir.as_deref() {
+                let completed_mask =
+                    crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamOnboardingDto>(
+                        sd,
+                        srx_proto::CMD_ROAM_ONBOARDING_SYNC,
+                        Some(&srx_proto::RoamOnboardingDto {
+                            profile_id: "default".to_owned(),
+                            ..srx_proto::RoamOnboardingDto::default()
+                        }),
+                    )
+                    .map(|o| o.completed_mask)
+                    .unwrap_or(0);
+                let (start_app, chat_mode) = get_daemon_settings(sd)
+                    .map(|s| (s.roam_start_app, s.roam_chat_mode_default))
+                    .unwrap_or_else(|_| ("home".to_owned(), "auto".to_owned()));
+                let active_app_id =
+                    crate::roam::resolve_roam_web_app(None, explicit_app, &start_app)
+                        .unwrap_or("home");
+                let place_resp =
+                    crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamPlaceListResp>(
+                        sd,
+                        srx_proto::CMD_ROAM_PLACE_LIST,
+                        Some(&srx_proto::RoamPlaceListReq {
+                            include_archived: false,
+                            include_config_things: true,
+                            limit: 100,
+                        }),
+                    )
+                    .unwrap_or_default();
+                let pending_inbox_count = crate::daemon::call_daemon_roam_json::<
+                    (),
+                    Vec<srx_proto::RoamInboxItemDto>,
+                >(sd, srx_proto::CMD_ROAM_INBOX_LIST, None)
+                .map(|items| items.iter().filter(|i| i.status == "pending").count())
                 .unwrap_or(0);
-                let sa = get_daemon_settings(sd)
-                    .map(|s| s.roam_start_app)
-                    .unwrap_or_else(|_| "home".to_owned());
-                (onb, sa)
+                let sessions = crate::daemon::list_daemon_chat_sessions(sd).unwrap_or_default();
+                let req_place = req
+                    .query
+                    .get("place")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let req_session = req
+                    .query
+                    .get("session")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let selected_place_id = match req_place {
+                    Some(pid) if place_resp.places.iter().any(|p| p.place_id == pid) => {
+                        pid.to_owned()
+                    }
+                    _ => match req_session {
+                        Some(sid) if place_resp.places.iter().any(|p| p.place_id == sid) => {
+                            sid.to_owned()
+                        }
+                        _ => "global".to_owned(),
+                    },
+                };
+                let active_session_id = req_session
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        sessions
+                            .iter()
+                            .find(|s| !s.archived && s.session_id == selected_place_id)
+                            .map(|s| s.session_id.clone())
+                    })
+                    .or_else(|| {
+                        sessions
+                            .iter()
+                            .find(|s| !s.archived)
+                            .map(|s| s.session_id.clone())
+                    });
+                let active_session = active_session_id.as_deref().and_then(|sid| {
+                    crate::daemon::get_daemon_chat_session(
+                        sd,
+                        &srx_proto::ChatSessionIdReq {
+                            session_id: sid.to_owned(),
+                        },
+                    )
+                    .ok()
+                });
+                let steps_info =
+                    crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamStepsInfoResp>(
+                        sd,
+                        srx_proto::CMD_ROAM_STEPS_INFO,
+                        Some(&srx_proto::RoamStepsInfoReq {
+                            session_id: active_session_id
+                                .as_deref()
+                                .unwrap_or("default")
+                                .to_owned(),
+                        }),
+                    )
+                    .ok();
+                crate::roam::render_roam_workspace_live(&crate::roam::RoamWorkspaceView {
+                    active_app_id,
+                    start_app: &start_app,
+                    chat_mode: &chat_mode,
+                    selected_place_id: &selected_place_id,
+                    places: &place_resp.places,
+                    things: &place_resp.things,
+                    sessions: &sessions,
+                    active_session: active_session.as_ref(),
+                    steps_info: steps_info.as_ref(),
+                    pending_inbox_count,
+                    completed_mask,
+                })
             } else {
-                (0, "home".to_owned())
+                crate::roam::render_roam_home(0, "home")
             };
-            roam_page_response(
-                req,
-                auth,
-                now_ns,
-                &crate::roam::render_roam_home(mask, &start_app),
-            )
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/roam/plugins") => {
             let is_op = resolve_review_session(req, auth, now_ns)
@@ -9583,6 +9726,9 @@ fn dispatch(
                 || path == "/roam/plugins/apply"
                 || path == "/roam/onboarding/step"
                 || path == "/roam/handoff"
+                || path == "/roam/chat-mode"
+                || path == "/roam/session/new"
+                || path == "/roam/chat"
                 || (path.starts_with("/r/") && path.ends_with("/redeem")) =>
         {
             let form = parse_form(&req.body);
@@ -9644,7 +9790,12 @@ fn dispatch(
                                         updated_ns: now_ns,
                                     }),
                                 )
-                                .map(|_| "/places".to_owned())
+                                .map(|_| {
+                                    sanitize_roam_return_to(
+                                        form.get("return_to").map(String::as_str),
+                                        "/places",
+                                    )
+                                })
                             }
                             Err(e) => Err(e),
                         }
@@ -10049,7 +10200,166 @@ fn dispatch(
                                 is_tv_kiosk: false,
                             }),
                         )
-                        .map(|_| "/roam".to_owned())
+                        .map(|_| {
+                            sanitize_roam_return_to(
+                                form.get("return_to").map(String::as_str),
+                                "/roam",
+                            )
+                        })
+                    }
+                }
+                "/roam/chat-mode" => {
+                    let mode = form
+                        .get("mode")
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if !matches!(mode.as_str(), "auto" | "people" | "agent") {
+                        Err(WebError::BadRequest(format!(
+                            "Invalid Roam chat mode '{mode}'; expected auto, people, or agent."
+                        )))
+                    } else {
+                        crate::daemon::update_daemon_settings(
+                            sd,
+                            &srx_proto::AntigravitySettingsUpdateReq {
+                                roam_chat_mode_default: Some(mode),
+                                ..srx_proto::AntigravitySettingsUpdateReq::default()
+                            },
+                        )
+                        .map(|_| {
+                            sanitize_roam_return_to(
+                                form.get("return_to").map(String::as_str),
+                                "/roam",
+                            )
+                        })
+                    }
+                }
+                "/roam/session/new" => {
+                    let title = form
+                        .get("title")
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let parent_place_id = form
+                        .get("parent_place_id")
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("global")
+                        .to_owned();
+                    crate::daemon::create_daemon_chat_session(
+                        sd,
+                        &srx_proto::ChatSessionCreateReq {
+                            title: title.clone(),
+                            ..srx_proto::ChatSessionCreateReq::default()
+                        },
+                    )
+                    .map(|created| {
+                        let short: String = created.session_id.chars().take(8).collect();
+                        let place_title = title.unwrap_or_else(|| format!("Session {short}"));
+                        let _ = crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamPlaceDto>(
+                            sd,
+                            srx_proto::CMD_ROAM_PLACE_UPSERT,
+                            Some(&srx_proto::RoamPlaceDto {
+                                place_id: created.session_id.clone(),
+                                parent_id: Some(parent_place_id),
+                                kind: srx_proto::RoamPlaceKind::Session,
+                                title: place_title,
+                                private_flag: false,
+                                inherit_things: true,
+                                pinned: false,
+                                archived: false,
+                                updated_ns: now_ns,
+                            }),
+                        );
+                        let sid_q = percent_encode_workspace_query(&created.session_id);
+                        format!("/roam?app=coding&place={sid_q}&session={sid_q}")
+                    })
+                }
+                "/roam/chat" => {
+                    let prompt = form
+                        .get("prompt")
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    if prompt.is_empty() {
+                        Err(WebError::BadRequest(
+                            "Chat prompt must not be empty.".to_owned(),
+                        ))
+                    } else {
+                        let parent_place_id = form
+                            .get("place_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("global")
+                            .to_owned();
+                        let agent_mode = form
+                            .get("agent_mode")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Build")
+                            .to_owned();
+                        let existing_sid = form
+                            .get("session_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let sid_res = match existing_sid {
+                            Some(sid) => Ok((sid, parent_place_id)),
+                            None => crate::daemon::create_daemon_chat_session(
+                                sd,
+                                &srx_proto::ChatSessionCreateReq::default(),
+                            )
+                            .map(|created| {
+                                let short: String = created.session_id.chars().take(8).collect();
+                                let _ = crate::daemon::call_daemon_roam_json::<
+                                    _,
+                                    srx_proto::RoamPlaceDto,
+                                >(
+                                    sd,
+                                    srx_proto::CMD_ROAM_PLACE_UPSERT,
+                                    Some(&srx_proto::RoamPlaceDto {
+                                        place_id: created.session_id.clone(),
+                                        parent_id: Some(parent_place_id),
+                                        kind: srx_proto::RoamPlaceKind::Session,
+                                        title: format!("Session {short}"),
+                                        private_flag: false,
+                                        inherit_things: true,
+                                        pinned: false,
+                                        archived: false,
+                                        updated_ns: now_ns,
+                                    }),
+                                );
+                                (created.session_id.clone(), created.session_id)
+                            }),
+                        };
+                        match sid_res {
+                            Ok((sid, dest_place)) => {
+                                let prompt_req = srx_proto::ChatPromptReq {
+                                    session_id: sid.clone(),
+                                    prompt,
+                                    delivery: srx_proto::InboxDeliveryMode::default(),
+                                    agent_mode,
+                                    model_id: None,
+                                    attachments: Vec::new(),
+                                    btw: false,
+                                };
+                                match validate_web_chat_prompt_request(&prompt_req) {
+                                    Ok(()) => crate::daemon::send_daemon_chat_prompt(
+                                        sd,
+                                        &prompt_req,
+                                    )
+                                    .map(|_| {
+                                        format!(
+                                            "/roam?app=coding&place={}&session={}",
+                                            percent_encode_workspace_query(&dest_place),
+                                            percent_encode_workspace_query(&sid)
+                                        )
+                                    }),
+                                    Err(msg) => Err(WebError::BadRequest(msg.to_owned())),
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 "/roles/set" => {
@@ -29572,6 +29882,20 @@ fn handle_rfc_nav_post(
 ///
 /// A browser form sends the session cookie, so it must also send the single-use
 /// CSRF token of the page. A client that sends a Bearer token needs no CSRF token.
+fn sanitize_roam_return_to(raw: Option<&str>, fallback: &str) -> String {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_owned();
+    };
+    if val.len() > 256
+        || val.starts_with("//")
+        || val.chars().any(char::is_control)
+        || !(val.starts_with("/roam") || val.starts_with("/places"))
+    {
+        return fallback.to_owned();
+    }
+    val.to_owned()
+}
+
 fn authorize_roam_mutation(
     req: &HttpRequest,
     form: &BTreeMap<String, String>,

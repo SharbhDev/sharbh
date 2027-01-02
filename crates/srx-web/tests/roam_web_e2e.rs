@@ -960,5 +960,114 @@ mod unix_roam_web_e2e {
         // A page without the cookie has no token to send.
         let anonymous = call(&server, addr, "GET", "/places", &[], "");
         assert!(!anonymous.body.contains("csrf_token"));
+
+        // 10. Unified Roam workspace: ?view= dispatch, chat-mode switcher, session creation,
+        // Place-scoped coding chat (people mode + @srx mention), search, and steps drawer.
+        let view_places = call(&server, addr, "GET", "/roam?view=places", &auth_hdr, "");
+        assert_eq!(view_places.status, 303);
+        assert_eq!(location_header(&view_places.head), Some("/places"));
+        let view_bad = call(&server, addr, "GET", "/roam?view=bogus", &auth_hdr, "");
+        assert_eq!(view_bad.status, 400);
+
+        let bad_mode = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/chat-mode",
+            &form_hdr,
+            "mode=bogus",
+        );
+        assert_eq!(bad_mode.status, 400);
+        let people_mode = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/chat-mode",
+            &form_hdr,
+            "mode=people&return_to=/roam%3Fapp%3Dcoding",
+        );
+        assert_eq!(people_mode.status, 303);
+
+        let new_sess = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/session/new",
+            &form_hdr,
+            "title=Wave41+Session&parent_place_id=global",
+        );
+        assert_eq!(
+            new_sess.status, 303,
+            "roam/session/new: {} {}",
+            new_sess.head, new_sess.body
+        );
+        let sess_loc = location_header(&new_sess.head)
+            .unwrap_or_else(|| panic!("missing Location from /roam/session/new"))
+            .to_owned();
+        assert!(sess_loc.starts_with("/roam?app=coding&place="));
+        let created_sid = sess_loc
+            .split("&session=")
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing session query in {sess_loc}"))
+            .to_owned();
+
+        let msg_people = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/chat",
+            &form_hdr,
+            &format!("session_id={created_sid}&place_id={created_sid}&prompt=hello-people-wave41"),
+        );
+        assert_eq!(
+            msg_people.status, 303,
+            "roam/chat people: {} {}",
+            msg_people.head, msg_people.body
+        );
+        let coding_people = call(&server, addr, "GET", &sess_loc, &auth_hdr, "");
+        assert_zero_js(&coding_people, "coding people view");
+        assert!(coding_people.body.contains("hello-people-wave41"));
+        assert!(coding_people.body.contains("mention @srx, @agent, or @pi"));
+        assert!(coding_people.body.contains("WebThing"));
+        assert!(coding_people.body.contains("[inherited from global]"));
+
+        let search_people = call(
+            &server,
+            addr,
+            "GET",
+            "/search?q=hello-people-wave41",
+            &auth_hdr,
+            "",
+        );
+        assert_zero_js(&search_people, "search hello-people-wave41");
+        assert!(search_people.body.contains("hello-people-wave41"));
+
+        let msg_agent = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/chat",
+            &form_hdr,
+            &format!("session_id={created_sid}&place_id={created_sid}&prompt=%40srx+check-wave41"),
+        );
+        assert_eq!(
+            msg_agent.status, 303,
+            "roam/chat @srx: {} {}",
+            msg_agent.head, msg_agent.body
+        );
+        let coding_agent = call(&server, addr, "GET", &sess_loc, &auth_hdr, "");
+        assert_zero_js(&coding_agent, "coding agent view");
+        assert!(coding_agent.body.contains("check-wave41"));
+        assert!(coding_agent.body.contains("Turn "));
+
+        let restore_auto = call(
+            &server,
+            addr,
+            "POST",
+            "/roam/chat-mode",
+            &form_hdr,
+            "mode=auto",
+        );
+        assert_eq!(restore_auto.status, 303);
     }
 }
