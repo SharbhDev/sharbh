@@ -2065,8 +2065,7 @@ fn seed_unchanged(abs: &Path, base: &SeedSnap) -> bool {
 /// Lists every turn-worktree path that differs from `HEAD`, tracked or not. This
 /// is the set `git add -A` would stage: modified and deleted tracked files, plus
 /// untracked files that are not ignored. The paths come from `-z` output, which
-/// Git emits literally, without quoting. It returns `None` only when Git cannot
-/// read the tracked difference (a broken repository).
+/// Git emits literally, without quoting. Return `None` if either list fails.
 fn seed_diff_paths(run_root: &Path) -> Option<Vec<String>> {
     let tracked = git_output(run_root, &["diff", "HEAD", "--name-only", "-z"])?;
     let mut set: BTreeSet<String> = tracked
@@ -2074,13 +2073,12 @@ fn seed_diff_paths(run_root: &Path) -> Option<Vec<String>> {
         .filter(|rel| !rel.is_empty())
         .map(str::to_owned)
         .collect();
-    if let Some(untracked) = git_output(
+    let untracked = git_output(
         run_root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
-    ) {
-        for rel in untracked.split('\0').filter(|rel| !rel.is_empty()) {
-            set.insert(rel.to_owned());
-        }
+    )?;
+    for rel in untracked.split('\0').filter(|rel| !rel.is_empty()) {
+        set.insert(rel.to_owned());
     }
     Some(set.into_iter().collect())
 }
@@ -2106,8 +2104,8 @@ fn turn_baseline(run_root: &Path) -> Option<BTreeMap<String, SeedSnap>> {
 
 /// Stages the turn worktree with the kept `paths`, read from stdin one per `NUL`,
 /// matched literally. Stdin avoids the argument-length limit of a repository with
-/// very many paths, and `--pathspec-file-nul` keeps a name with a space, a glob
-/// character, or a leading colon literal. It returns `None` when the Git command
+/// very many paths. NUL separates names. The global `--literal-pathspecs`
+/// option disables glob and colon syntax. It returns `None` when the Git command
 /// fails, such as a Git older than `2.25` without `--pathspec-from-file`.
 fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
     let mut input = Vec::new();
@@ -2116,6 +2114,7 @@ fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
         input.push(0);
     }
     let mut child = Command::new("git")
+        .arg("--literal-pathspecs")
         .args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"])
         .current_dir(run_root)
         .env_clear()
@@ -2127,8 +2126,12 @@ fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    child.stdin.take()?.write_all(&input).ok()?;
-    child.wait().ok()?.success().then_some(())
+    let sent = child
+        .stdin
+        .take()
+        .and_then(|mut pipe| pipe.write_all(&input).ok());
+    let status = child.wait().ok()?;
+    sent.filter(|()| status.success())
 }
 
 /// Stages the turn worktree and returns the patch to apply to the user workspace.
@@ -2139,10 +2142,8 @@ fn git_stage_paths(run_root: &Path, paths: &[&str]) -> Option<()> {
 /// and Git never hashes those bytes into the shared object store. A path the
 /// agent changed, deleted, or replaced still flows into the patch.
 ///
-/// When nothing is left out, or when Git cannot build the baseline or stage the
-/// kept paths, it keeps the historical `HEAD` comparison, byte for byte. That
-/// comparison can still produce an unapplyable binary patch for a real Git LFS or
-/// binary edit, which the apply-failed note surfaces rather than losing silently.
+/// Once a path is excluded, a failed list or stage must stop the turn.
+/// A retry with `git add -A` would put excluded files back into the patch.
 fn turn_applied_diff(
     run_root: &Path,
     baseline: Option<&BTreeMap<String, SeedSnap>>,
@@ -2172,9 +2173,7 @@ fn turn_applied_diff(
     if excluded.is_empty() {
         return historical();
     }
-    let Some(current) = seed_diff_paths(run_root) else {
-        return historical();
-    };
+    let current = seed_diff_paths(run_root)?;
     let keep: Vec<&str> = current
         .iter()
         .map(String::as_str)
@@ -2183,9 +2182,7 @@ fn turn_applied_diff(
     if keep.is_empty() {
         return Some(Vec::new());
     }
-    if git_stage_paths(run_root, &keep).is_none() {
-        return historical();
-    }
+    git_stage_paths(run_root, &keep)?;
     diff_cached(base)
 }
 
@@ -7274,6 +7271,7 @@ mod tests {
             "a b.bin",
             "q'q.bin",
             "star*.bin",
+            "star-one.bin",
             "br[ack].bin",
             ":colon.bin",
         ];
@@ -7295,20 +7293,35 @@ mod tests {
             let _ = fs::remove_dir_all(&base);
             panic!("baseline listing should succeed");
         };
-        // The agent changes only the bracket name, with a different size.
-        fs::write(base.join("br[ack].bin"), vec![0x22u8; 250_000]).ok();
-        git(&["read-tree", "HEAD"]);
-        let diff = super::turn_applied_diff(&base, Some(&baseline)).unwrap_or_default();
-        let diff = String::from_utf8_lossy(&diff);
-        assert!(
-            diff.contains("br[ack"),
-            "the changed bracket name must be staged literally and kept: {diff}"
-        );
-        assert!(
-            !diff.contains("colon"),
-            "an untouched name must be left out, not glob-matched: {diff}"
-        );
+        // A wildcard must not select a second file. A leading colon must
+        // not trigger a retry that stages the entire seed.
+        for name in ["br[ack].bin", "star*.bin", ":colon.bin"] {
+            fs::write(base.join(name), b"changed").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(git(&["read-tree", "HEAD"]));
+            let diff = super::turn_applied_diff(&base, Some(&baseline));
+            assert!(diff.is_some_and(|bytes| !bytes.is_empty()), "{name}");
+            let staged = super::git_output(&base, &["diff", "--cached", "--name-only", "-z"]);
+            assert_eq!(staged, Some(format!("{name}\0")));
+            fs::write(base.join(name), vec![0x11u8; 200_000])
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selective_stage_keeps_edits_if_git_returns_a_non_utf8_path() -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let base = std::env::temp_dir().join(format!("srxd-select-{}", uuid::Uuid::now_v7()));
+        let repo = init_batch_ad_git_repo(&base, "repo");
+        fs::write(repo.join("a.txt"), "seed")?;
+        let baseline =
+            super::turn_baseline(&repo).ok_or_else(|| std::io::Error::other("cannot read seed"))?;
+        let new_file = repo.join(std::ffi::OsStr::from_bytes(b"new-\xff"));
+        fs::write(&new_file, "edit")?;
+        assert!(super::turn_applied_diff(&repo, Some(&baseline)).is_none());
+        assert_eq!(fs::read_to_string(new_file)?, "edit");
+        fs::remove_dir_all(base)
     }
 
     #[test]
