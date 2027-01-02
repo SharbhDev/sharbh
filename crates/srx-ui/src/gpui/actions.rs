@@ -1352,6 +1352,7 @@ impl SharbhDesktopView {
             "> Roadmap" => self.open_stage_overlay(MainStageOverlay::Roadmap),
             "> Report" => self.open_stage_overlay(MainStageOverlay::Report),
             "> Eval" => self.open_stage_overlay(MainStageOverlay::Eval),
+            "> Roam" => self.roam_open_stage_panel(crate::roam::RoamStagePanel::Home),
             "Open Pairing Console" => self.open_settings_section(SettingsSection::Pairing),
             "Open Diagnostics & Report" => self.open_settings_section(SettingsSection::Diagnostics),
             "Open Report Composer" => self.open_settings_section(SettingsSection::Report),

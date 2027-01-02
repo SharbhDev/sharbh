@@ -20370,6 +20370,133 @@ fn wave42_desktop_roam_activity_bar_inputs_and_chat_mode_guards()
 }
 
 #[test]
+fn wave45_desktop_roam_main_stage_panels_canvas_inbox_and_plugins()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::roam::{RoamMainApp, RoamStagePanel};
+
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+
+    // 1. Opening Roam panels activates MainStageOverlay::Roam and syncs main_app.
+    view.roam_open_stage_panel(RoamStagePanel::Home);
+    assert_eq!(view.active_stage_overlay, Some(MainStageOverlay::Roam));
+    assert_eq!(view.roam.stage_panel, RoamStagePanel::Home);
+    assert_eq!(view.roam.main_app, RoamMainApp::Home);
+
+    view.roam_open_stage_panel(RoamStagePanel::Canvas);
+    assert_eq!(view.roam.stage_panel, RoamStagePanel::Canvas);
+    assert_eq!(view.roam.main_app, RoamMainApp::Canvas);
+
+    view.roam_open_stage_panel(RoamStagePanel::Widgets);
+    assert_eq!(view.roam.stage_panel, RoamStagePanel::Widgets);
+    assert_eq!(view.roam.main_app, RoamMainApp::Widgets);
+
+    for p in [
+        RoamStagePanel::Inbox,
+        RoamStagePanel::StepsInfo,
+        RoamStagePanel::Plugins,
+        RoamStagePanel::Docs,
+    ] {
+        view.roam_open_stage_panel(p);
+        assert_eq!(view.roam.stage_panel, p);
+        assert_eq!(view.active_stage_overlay, Some(MainStageOverlay::Roam));
+    }
+
+    // 2. Switching to Coding closes MainStageOverlay::Roam and restores coding workbench.
+    view.roam_open_coding_workbench();
+    assert_eq!(view.roam.main_app, RoamMainApp::Coding);
+    assert_eq!(view.active_stage_overlay, None);
+
+    // 3. Canvas draft submit & undo work locally when offline.
+    view.focus_input(InputTarget::RoamCanvasDraft)?;
+    view.roam.canvas_draft = "Architecture box".to_owned();
+    assert_eq!(view.roam_submit_canvas_draft()?, 1);
+    assert!(view.roam.canvas_draft.is_empty());
+    assert_eq!(view.active_input, InputTarget::None);
+    assert_eq!(view.roam_undo_canvas_live()?, 0);
+
+    // 4. Inbox respond & plugin toggle (required plugins refused off).
+    view.roam
+        .workspace
+        .inbox
+        .push(srx_proto::RoamInboxItemDto {
+            request_id: "req-w45".to_owned(),
+            session_id: "s1".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamRequestKind::Question,
+            title: "Ship Wave 45?".to_owned(),
+            detail_json: String::new(),
+            status: "pending".to_owned(),
+            created_ns: 0,
+            resolved_ns: None,
+        });
+    view.roam_respond_inbox_live("req-w45", "submitted")?;
+    assert_eq!(view.roam.workspace.inbox[0].status, "submitted");
+
+    let required_name = view
+        .roam
+        .plugins
+        .iter()
+        .find(|p| p.required)
+        .map(|p| p.name.clone());
+    if let Some(req_p) = required_name {
+        assert!(view.roam_toggle_plugin_live(&req_p, false).is_err());
+    }
+    let opt_name = view
+        .roam
+        .plugins
+        .iter()
+        .find(|p| !p.required)
+        .map(|p| p.name.clone());
+    if let Some(opt_p) = opt_name {
+        let was_enabled = view
+            .roam
+            .plugins
+            .iter()
+            .find(|p| p.name == opt_p)
+            .map(|p| p.enabled)
+            .unwrap_or(false);
+        view.roam_toggle_plugin_live(&opt_p, !was_enabled)?;
+        let now_enabled = view
+            .roam
+            .plugins
+            .iter()
+            .find(|p| p.name == opt_p)
+            .map(|p| p.enabled)
+            .unwrap_or(was_enabled);
+        assert_eq!(now_enabled, !was_enabled);
+    }
+
+    // 5. TV kiosk refuses all mutating Roam main-stage actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.focus_input(InputTarget::RoamCanvasDraft),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    kiosk.roam.canvas_draft = "nope".to_owned();
+    assert_eq!(
+        kiosk.roam_submit_canvas_draft(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_undo_canvas_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_respond_inbox_live("r1", "submitted"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_toggle_plugin_live("demo", true),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_apply_plugins_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    Ok(())
+}
+
+#[test]
 fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::process::Command;

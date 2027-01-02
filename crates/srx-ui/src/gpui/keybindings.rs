@@ -2102,6 +2102,7 @@ impl SharbhDesktopView {
                     | InputTarget::RoamPlaceDraft
                     | InputTarget::RoamThingDraft
                     | InputTarget::RoamHandoffDraft
+                    | InputTarget::RoamCanvasDraft
                     | InputTarget::ScmCommitMessage
             )
         {
@@ -2312,6 +2313,7 @@ impl SharbhDesktopView {
                         .map(|_| ()),
                     InputTarget::RoamSearchQuery => self.roam_submit_search_query().map(|_| ()),
                     InputTarget::RoamHandoffDraft => self.roam_submit_handoff_draft(),
+                    InputTarget::RoamCanvasDraft => self.roam_submit_canvas_draft().map(|_| ()),
                     InputTarget::ScmCommitMessage => {
                         let res = self.scm_commit_staged().map(|_| ());
                         if res.is_ok() {

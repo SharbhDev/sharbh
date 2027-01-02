@@ -101,7 +101,7 @@ fn render_rail_session_search(
         })
 }
 
-fn render_roam_text_field(
+pub(crate) fn render_roam_text_field(
     view: &SharbhDesktopView,
     id: &'static str,
     target: InputTarget,
@@ -3082,13 +3082,15 @@ pub fn render_rail(
                                         .text_color(rgba8(chrome.fg_primary))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_inspector(Some(srx_kit::ToolId::Plugins));
+                                            this.roam_open_stage_panel(
+                                                crate::roam::RoamStagePanel::Inbox,
+                                            );
                                             cx.notify();
                                         }))
                                         .child(if pending_inbox > 0 {
                                             format!("Inbox ({pending_inbox})")
                                         } else {
-                                            "More".to_owned()
+                                            "Inbox".to_owned()
                                         }),
                                 ),
                         ),
@@ -3121,9 +3123,22 @@ pub fn render_rail(
                         }))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.roam.main_app = app;
-                            this.roam.workspace.active_app = app_id.to_owned();
-                            this.status_message = format!("Roam app: {label}.");
+                            match app {
+                                crate::roam::RoamMainApp::Home => {
+                                    this.roam_open_stage_panel(crate::roam::RoamStagePanel::Home);
+                                }
+                                crate::roam::RoamMainApp::Coding => {
+                                    this.roam_open_coding_workbench();
+                                }
+                                crate::roam::RoamMainApp::Canvas => {
+                                    this.roam_open_stage_panel(crate::roam::RoamStagePanel::Canvas);
+                                }
+                                crate::roam::RoamMainApp::Widgets => {
+                                    this.roam_open_stage_panel(
+                                        crate::roam::RoamStagePanel::Widgets,
+                                    );
+                                }
+                            }
                             cx.notify();
                         }))
                         .child(label),
@@ -3431,7 +3446,7 @@ pub fn render_rail(
                         .text_color(rgba8(chrome.fg_muted))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_inspector(Some(srx_kit::ToolId::Plugins));
+                            this.roam_open_stage_panel(crate::roam::RoamStagePanel::StepsInfo);
                             cx.notify();
                         }))
                         .child(format!(
@@ -3441,6 +3456,45 @@ pub fn render_rail(
                         )),
                 );
             }
+
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("ab-roam-open-plugins")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.roam_open_stage_panel(crate::roam::RoamStagePanel::Plugins);
+                                cx.notify();
+                            }))
+                            .child(format!("Plugins ({})", view.roam.plugins.len())),
+                    )
+                    .child(
+                        div()
+                            .id("ab-roam-open-docs")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.roam_open_stage_panel(crate::roam::RoamStagePanel::Docs);
+                                cx.notify();
+                            }))
+                            .child("Docs"),
+                    ),
+            );
 
             panel.into_any_element()
         }

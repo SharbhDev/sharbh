@@ -29,6 +29,7 @@ pub mod plugins;
 pub mod pty;
 pub mod rail;
 pub mod review;
+pub(crate) mod roam_stage;
 pub mod rpc;
 pub mod scm;
 pub mod session;

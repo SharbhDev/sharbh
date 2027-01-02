@@ -88,7 +88,7 @@ pub use optical::{
     OpticalPassPlan, OpticalPipelineStats, OpticalRect, OpticalSkipReason, QuarterResFootprint,
     compute_quarter_res_footprint, validate_optical_wgsl_contract,
 };
-pub use roam::{RoamDesktopState, RoamMainApp, RoamOverlay};
+pub use roam::{RoamDesktopState, RoamMainApp, RoamOverlay, RoamStagePanel};
 pub use security::{
     DEEP_LINK_INTER_ARRIVAL_MS, DEEP_LINK_MAX_BACKOFF_MS, DEEP_LINK_MIN_DWELL_MS, DeepLinkAction,
     DeepLinkGuard, DropPasteGuard, DropPastePayload, LARGE_PASTE_CHIP_BYTES, MAX_DEEP_LINK_BYTES,

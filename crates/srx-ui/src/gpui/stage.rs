@@ -336,6 +336,7 @@ fn render_secondary_overlay_stage(
         MainStageOverlay::Proposals => view.render_proposals_overlay(cx).into_any_element(),
         MainStageOverlay::Report => view.render_report_overlay(cx).into_any_element(),
         MainStageOverlay::Eval => view.render_eval_overlay(cx).into_any_element(),
+        MainStageOverlay::Roam => crate::gpui::roam_stage::render_roam_stage(view, cx),
     };
     let dock_label = match other {
         MainStageOverlay::Proposals | MainStageOverlay::Roadmap => Some("Dock in Inspector"),

@@ -3084,6 +3084,11 @@ impl SharbhDesktopView {
         if let Ok(resp) = bridge.roam_plugin_list() {
             self.roam.plugins = resp.plugins;
         }
+        if self.roam.active_doc_resp.is_none()
+            && let Ok(doc_resp) = bridge.roam_docs_read(&srx_proto::RoamDocsReq::default())
+        {
+            self.roam.active_doc_resp = Some(doc_resp);
+        }
         if let Ok(resp) = bridge.roam_place_list(&srx_proto::RoamPlaceListReq {
             include_archived: self.roam.show_archived_places,
             include_config_things: self.roam.workspace.show_all_things,
@@ -3327,6 +3332,240 @@ impl SharbhDesktopView {
         }
         self.mark_region_dirty(PartRegion::WorkspaceRail);
         Ok(())
+    }
+
+    /// Opens the interactive Desktop GPUI Roam main stage on `panel` and refreshes from `srxd`.
+    pub fn roam_open_stage_panel(&mut self, panel: crate::roam::RoamStagePanel) {
+        self.roam.stage_panel = panel;
+        match panel {
+            crate::roam::RoamStagePanel::Home => {
+                self.roam.main_app = crate::roam::RoamMainApp::Home;
+                self.roam.workspace.active_app = "home".to_owned();
+            }
+            crate::roam::RoamStagePanel::Canvas => {
+                self.roam.main_app = crate::roam::RoamMainApp::Canvas;
+                self.roam.workspace.active_app = "canvas".to_owned();
+            }
+            crate::roam::RoamStagePanel::Widgets => {
+                self.roam.main_app = crate::roam::RoamMainApp::Widgets;
+                self.roam.workspace.active_app = "widgets".to_owned();
+            }
+            _ => {}
+        }
+        self.open_stage_overlay(crate::gpui::state::MainStageOverlay::Roam);
+        self.refresh_roam_from_daemon();
+        self.status_message = format!("Roam: {}.", panel.label());
+    }
+
+    /// Switches Roam to the live Coding Thread workbench and closes the Roam stage overlay.
+    pub fn roam_open_coding_workbench(&mut self) {
+        self.roam.main_app = crate::roam::RoamMainApp::Coding;
+        self.roam.workspace.active_app = "coding".to_owned();
+        if self.active_stage_overlay == Some(crate::gpui::state::MainStageOverlay::Roam) {
+            self.close_stage_overlay();
+        }
+        self.status_message = "Roam app: Coding.".to_owned();
+    }
+
+    /// Appends a Collaborative Canvas op from `self.roam.canvas_draft` on the active Place.
+    pub fn roam_submit_canvas_draft(&mut self) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let text = self.roam.canvas_draft.trim().to_owned();
+        if text.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Canvas note must not be empty.".to_owned(),
+            ));
+        }
+        let place_id = self.roam.workspace.active_place_id.clone();
+        let tool = self.roam.canvas_tool;
+        let payload_json = serde_json::json!({ "text": text }).to_string();
+        let count = if let Some(dir) = self.shell.daemon_state_dir() {
+            let ops = crate::daemon::DesktopDaemonClient::new(dir).roam_canvas_op(
+                &srx_proto::RoamCanvasOpReq {
+                    place_id,
+                    author_id: "desktop".to_owned(),
+                    action: "append".to_owned(),
+                    tool,
+                    payload_json,
+                    is_tv_kiosk: false,
+                },
+            )?;
+            let n = ops.len();
+            self.roam.canvas_ops = ops;
+            n
+        } else {
+            let op_id = format!("op-local-{}", self.roam.canvas_ops.len() + 1);
+            self.roam.canvas_ops.push(srx_proto::RoamCanvasOpDto {
+                op_id,
+                place_id,
+                author_id: "desktop".to_owned(),
+                tool,
+                payload_json,
+                undone: false,
+                created_ns: 0,
+            });
+            self.roam.canvas_ops.len()
+        };
+        self.roam.canvas_draft.clear();
+        if self.active_input == InputTarget::RoamCanvasDraft {
+            self.active_input = InputTarget::None;
+        }
+        self.status_message = format!("Canvas updated ({count} op(s)).");
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(count)
+    }
+
+    /// Undoes the latest Collaborative Canvas op on the active Place.
+    pub fn roam_undo_canvas_live(&mut self) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let place_id = self.roam.workspace.active_place_id.clone();
+        let count = if let Some(dir) = self.shell.daemon_state_dir() {
+            let ops = crate::daemon::DesktopDaemonClient::new(dir).roam_canvas_op(
+                &srx_proto::RoamCanvasOpReq {
+                    place_id,
+                    author_id: "desktop".to_owned(),
+                    action: "undo".to_owned(),
+                    tool: srx_proto::RoamCanvasTool::Text,
+                    payload_json: String::new(),
+                    is_tv_kiosk: false,
+                },
+            )?;
+            let n = ops.len();
+            self.roam.canvas_ops = ops;
+            n
+        } else {
+            self.roam.canvas_ops.pop();
+            self.roam.canvas_ops.len()
+        };
+        self.status_message = format!("Canvas undo ({count} op(s) remaining).");
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(count)
+    }
+
+    /// Approves or declines a Unified Request Inbox item.
+    pub fn roam_respond_inbox_live(
+        &mut self,
+        request_id: &str,
+        decision: &str,
+    ) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let item = crate::daemon::DesktopDaemonClient::new(dir).roam_inbox_respond(
+                &srx_proto::RoamInboxRespondReq {
+                    request_id: request_id.to_owned(),
+                    decision: decision.to_owned(),
+                    is_tv_kiosk: false,
+                    ..srx_proto::RoamInboxRespondReq::default()
+                },
+            )?;
+            if let Some(existing) = self
+                .roam
+                .workspace
+                .inbox
+                .iter_mut()
+                .find(|i| i.request_id == item.request_id)
+            {
+                *existing = item.clone();
+            }
+            self.status_message = format!("Inbox {}: {}.", item.request_id, item.status);
+        } else if let Some(existing) = self
+            .roam
+            .workspace
+            .inbox
+            .iter_mut()
+            .find(|i| i.request_id == request_id)
+        {
+            existing.status = decision.to_owned();
+            self.status_message = format!("Inbox {request_id}: {decision}.");
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
+    /// Enables or disables one Roam plugin (refusing required plugins when turning off).
+    pub fn roam_toggle_plugin_live(&mut self, name: &str, enabled: bool) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !enabled
+            && self
+                .roam
+                .plugins
+                .iter()
+                .any(|p| p.name == name && p.required)
+        {
+            return Err(SurfaceError::Platform(format!(
+                "Required plugin '{name}' cannot be disabled."
+            )));
+        }
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let bridge = crate::daemon::DesktopDaemonClient::new(dir);
+            let resp = bridge.roam_plugin_toggle(&srx_proto::RoamPluginToggleReq {
+                name: name.to_owned(),
+                enabled,
+                is_tv_kiosk: false,
+            })?;
+            if let Ok(list) = bridge.roam_plugin_list() {
+                self.roam.plugins = list.plugins;
+            }
+            self.status_message = format!("Plugin {} enabled={}.", resp.name, resp.enabled);
+        } else if let Some(row) = self.roam.plugins.iter_mut().find(|p| p.name == name) {
+            row.enabled = enabled;
+            row.verdict = if enabled {
+                srx_proto::RoamPluginVerdict::Active
+            } else {
+                srx_proto::RoamPluginVerdict::Off
+            };
+            self.status_message = format!("Plugin {name} enabled={enabled}.");
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
+    /// Reloads Roam plugins from disk and refreshes the Desktop plugin table.
+    pub fn roam_apply_plugins_live(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let msg = if let Some(dir) = self.shell.daemon_state_dir() {
+            let bridge = crate::daemon::DesktopDaemonClient::new(dir);
+            let resp = bridge.roam_plugin_apply()?;
+            if let Ok(list) = bridge.roam_plugin_list() {
+                self.roam.plugins = list.plugins;
+            }
+            format!(
+                "Plugins applied: {} active, {} off, {} shadowed, {} refused.",
+                resp.active_count, resp.off_count, resp.shadowed_count, resp.refused_count
+            )
+        } else {
+            "Plugins apply skipped (no daemon connected).".to_owned()
+        };
+        self.status_message = msg.clone();
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(msg)
+    }
+
+    /// Loads one Roam built-in or plugin document (or index when `doc` is `None`).
+    pub fn roam_load_doc_live(&mut self, doc: Option<String>, outline: bool) {
+        self.roam.active_doc_id = doc.clone();
+        self.roam.active_doc_outline = outline;
+        if let Some(dir) = self.shell.daemon_state_dir()
+            && let Ok(resp) =
+                crate::daemon::DesktopDaemonClient::new(dir).roam_docs_read(&srx_proto::RoamDocsReq {
+                    doc,
+                    outline,
+                    section: None,
+                })
+        {
+            self.roam.active_doc_resp = Some(resp);
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
     }
 
     /// Toggles an optional Roam plugin in memory and persists to `srxd` when connected.

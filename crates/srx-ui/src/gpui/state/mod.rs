@@ -71,6 +71,7 @@ pub enum InputTarget {
     RoamThingDraft,
     RoamSearchQuery,
     RoamHandoffDraft,
+    RoamCanvasDraft,
     ScmCommitMessage,
 }
 
@@ -178,6 +179,7 @@ pub enum MainStageOverlay {
     Proposals,
     Report,
     Eval,
+    Roam,
 }
 
 impl MainStageOverlay {
@@ -189,6 +191,7 @@ impl MainStageOverlay {
             Self::Proposals => "Proposals",
             Self::Report => "Report",
             Self::Eval => "Eval",
+            Self::Roam => "Roam",
         }
     }
 }

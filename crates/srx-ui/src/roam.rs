@@ -20,6 +20,34 @@ pub enum RoamMainApp {
     Widgets,
 }
 
+/// Active panel rendered inside the Desktop GPUI `MainStageOverlay::Roam` stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RoamStagePanel {
+    #[default]
+    Home,
+    Canvas,
+    Widgets,
+    Inbox,
+    StepsInfo,
+    Plugins,
+    Docs,
+}
+
+impl RoamStagePanel {
+    /// Returns the short UI label for this Roam stage panel.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Canvas => "Canvas",
+            Self::Widgets => "Widgets",
+            Self::Inbox => "Inbox",
+            Self::StepsInfo => "Steps & Info",
+            Self::Plugins => "Plugins",
+            Self::Docs => "Docs",
+        }
+    }
+}
+
 /// Overlay hosted inside `OverlayHost` for Roam workflows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RoamOverlay {
@@ -63,6 +91,9 @@ pub struct RoamDesktopState {
     pub thing_draft: String,
     pub search_query: String,
     pub handoff_draft: String,
+    pub stage_panel: RoamStagePanel,
+    pub canvas_draft: String,
+    pub canvas_tool: srx_proto::RoamCanvasTool,
 }
 
 impl Default for RoamDesktopState {
@@ -156,6 +187,9 @@ impl Default for RoamDesktopState {
             thing_draft: String::new(),
             search_query: String::new(),
             handoff_draft: String::new(),
+            stage_panel: RoamStagePanel::Home,
+            canvas_draft: String::new(),
+            canvas_tool: srx_proto::RoamCanvasTool::Text,
         }
     }
 }
