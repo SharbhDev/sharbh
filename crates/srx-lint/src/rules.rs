@@ -1163,7 +1163,7 @@ fn check_block_sentence_lengths(
             match bytes.get(after) {
                 None => true,
                 Some(b' ' | b'\t' | b'\r' | b'\n') => {
-                    !is_known_abbreviation(&slice[sent_start..=idx])
+                    !is_known_abbreviation(&slice[sent_start..=idx], &slice[after..])
                 }
                 Some(_) => false,
             }
@@ -1220,7 +1220,10 @@ fn skip_closing_marks(text: &str, from: usize) -> usize {
     from + run
 }
 
-fn is_known_abbreviation(sent_prefix: &str) -> bool {
+/// Reports whether `sent_prefix` ends with an abbreviation that does not end the sentence.
+///
+/// `no.` counts only before a digit, as in `No. 5`. Before a word it ends the sentence.
+fn is_known_abbreviation(sent_prefix: &str, rest: &str) -> bool {
     let bytes = sent_prefix.as_bytes();
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1].is_ascii_whitespace() {
@@ -1240,7 +1243,8 @@ fn is_known_abbreviation(sent_prefix: &str) -> bool {
             if trimmed[start..].eq_ignore_ascii_case(abbr)
                 && (start == 0 || !trimmed[start - 1].is_ascii_alphanumeric())
             {
-                return true;
+                return abbr != b"no."
+                    || rest.trim_start().starts_with(|c: char| c.is_ascii_digit());
             }
         }
     }
