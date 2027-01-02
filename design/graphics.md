@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Implemented ([ADR-0055](../adr/0055-graphics.md), commits `babb9f80e`, `a8e63bdb6`, `558464466`)
+* **Status:** Implemented ([ADR-0055](../adr/0055-graphics.md), Waves 1–7)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Cargo.toml](../Cargo.toml) | [Morph Design](./morph.md) | [Canvas Design](./canvas.md) | [ADR-0009](../adr/0009-shulini.md) | [ADR-0021](../adr/0021-morph.md) | [ADR-0055](../adr/0055-graphics.md) | [Surfaces Spec](../specs/surfaces.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Shulni Shader Compiler RFC](https://github.com/Tantrh/shulni/blob/main/design/rfc-shaders.md) | [Review Report](./graphics-review.md)
 
@@ -244,11 +244,14 @@ Precedence order: `Defaults(0)` -> `ConfigLayer::UserGlobal(1)` -> `RepoBlocked(
 
 All Track A `Gfx-M1` deliverables, live `OrgMdm` surface enforcement, and confined `Gfx-M2` user shader path checks landed on `origin/main`:
 
-* **`babb9f80e`:** `chrome_opacity_pct` DTO, `INV-SURF-02` repo and plugin filters, `0x032B` `UiEffectsYieldAck` (`reclaimed_bytes = 0`), `srx doctor --json` scrubbing, and `K-INV-15` `gui.rs` wall checks.
-* **`a8e63bdb6`:** Live `FsMdmPolicyLoader` surface wiring, `load_confined_user_shader` path guard (`MAX_USER_SHADER_BYTES = 16_384`, constant-time `BLAKE3`), [ADR-0055](../adr/0055-graphics.md), `FF-281`, and `.srx/ste-glossary.toml` terms.
-* **`558464466`:** Confined `sn-shader --stdio` interop (`srx-kernel::shader_interop`), `graphics-boot-sentinel.v1`, `K-INV-12` stderr redaction, and `srx-drive` `VER-SURF-106`.
-* **Wave 4:** Splits `shader_interop.rs` into four submodules under `shader_interop/` and adds optional live `SRX_SN_SHADER_BIN` integration tests.
+* **Wave 1 (`babb9f80e`):** Added `chrome_opacity_pct` DTO, `INV-SURF-02` filters, `0x032B` `UiEffectsYieldAck` (`reclaimed_bytes = 0`), `srx doctor --json` redaction, and `K-INV-15` wall checks.
+* **Wave 2 (`a8e63bdb6`):** Wired live `FsMdmPolicyLoader` surface limits, `load_confined_user_shader` (`MAX_USER_SHADER_BYTES = 16_384`, constant-time `BLAKE3`), [ADR-0055](../adr/0055-graphics.md), `FF-281`, and `.srx/ste-glossary.toml` terms.
+* **Wave 3 (`558464466`):** Added confined `sn-shader --stdio` interop (`srx-kernel::shader_interop`), `graphics-boot-sentinel.v1`, `K-INV-12` stderr redaction, and `srx-drive` `VER-SURF-106`.
+* **Wave 4 (`0b8e717b9`):** Split `shader_interop.rs` into four submodules and added live `SRX_SN_SHADER_BIN` integration tests.
+* **Wave 5 (`6f5c2e343`):** Consolidated ancestor checks with owner UID validation and tightened uniform validation.
+* **Wave 6 (`870297c49`):** Added SPIR-V 1.3 header checks and bounded post-exit pipe waits.
+* **Wave 7:** Replaced Unix helper threads for pipes with `poll` plus `waitid(WNOWAIT)` in `srx-sys::confined_io` and rejected all-zero `expected_blake3`.
 
 ---
 
-*Drafted with EGM*
+*Wave 7 status synced.*

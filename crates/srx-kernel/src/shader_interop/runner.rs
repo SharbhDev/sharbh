@@ -8,15 +8,25 @@ use super::{
 use crate::MAX_USER_SHADER_BYTES;
 use crate::dag::KernelError;
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
+#[cfg(not(unix))]
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+#[cfg(not(unix))]
+use std::process::{Child, ChildStdin};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+#[cfg(not(unix))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+#[cfg(not(unix))]
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+#[cfg(not(unix))]
+use std::time::Instant;
 
 const MAX_STDERR_MSG_CHARS: usize = 512;
+#[cfg(not(unix))]
 const TERMINATE_GRACE: Duration = Duration::from_millis(200);
+#[cfg(not(unix))]
 const WRITER_NORMAL_GRACE: Duration = Duration::from_millis(50);
 
 static SECRET_MATCHER: OnceLock<LinearSecretMatcher> = OnceLock::new();
@@ -109,6 +119,7 @@ fn validate_executable_bin(bin: &Path) -> Result<(), KernelError> {
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn read_bounded_pipe<R: Read>(
     mut reader: R,
     cap: usize,
@@ -204,6 +215,7 @@ fn scrub_stderr_message(raw: &[u8]) -> String {
         .collect()
 }
 
+#[cfg(not(unix))]
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     reader: R,
     cap: usize,
@@ -223,6 +235,7 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
     Ok(rx)
 }
 
+#[cfg(not(unix))]
 fn spawn_stdin_writer(
     mut stdin: ChildStdin,
     payload: Vec<u8>,
@@ -242,6 +255,7 @@ fn spawn_stdin_writer(
     Ok(rx)
 }
 
+#[cfg(not(unix))]
 fn recv_with_deadline<T>(
     rx: &mpsc::Receiver<T>,
     deadline: Instant,
@@ -249,6 +263,7 @@ fn recv_with_deadline<T>(
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
 }
 
+#[cfg(not(unix))]
 fn pipe_recv_err(err: mpsc::RecvTimeoutError) -> KernelError {
     match err {
         mpsc::RecvTimeoutError::Timeout => {
@@ -260,11 +275,13 @@ fn pipe_recv_err(err: mpsc::RecvTimeoutError) -> KernelError {
     }
 }
 
+#[cfg(not(unix))]
 struct ChildKillGuard<'a> {
     child: &'a mut Child,
     armed: bool,
 }
 
+#[cfg(not(unix))]
 impl Drop for ChildKillGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
@@ -275,6 +292,7 @@ impl Drop for ChildKillGuard<'_> {
     }
 }
 
+#[cfg(not(unix))]
 fn terminate_and_join(
     child: &mut Child,
     writer_rx: Option<mpsc::Receiver<()>>,
@@ -346,91 +364,121 @@ pub fn run_confined_stdio_command(
         .spawn()
         .map_err(|e| KernelError::PolicyDenied(format!("failed to spawn confined command: {e}")))?;
 
-    let stdout_overflow_flag = Arc::new(AtomicBool::new(false));
-    let mut guard = ChildKillGuard {
-        child: &mut child,
-        armed: true,
-    };
-    let writer_rx = guard
-        .child
-        .stdin
-        .take()
-        .map(|stdin| spawn_stdin_writer(stdin, stdin_bytes.to_vec()))
-        .transpose()?;
-    let stdout_rx = guard
-        .child
-        .stdout
-        .take()
-        .map(|stdout| {
-            spawn_pipe_reader(
-                stdout,
-                MAX_SN_SHADER_ENVELOPE_BYTES,
-                Some(Arc::clone(&stdout_overflow_flag)),
-            )
-        })
-        .transpose()?;
-    let stderr_rx = guard
-        .child
-        .stderr
-        .take()
-        .map(|stderr| spawn_pipe_reader(stderr, MAX_SN_SHADER_STDERR_BYTES, None))
-        .transpose()?;
-    guard.armed = false;
-    drop(guard);
-
-    let deadline = Instant::now() + Duration::from_millis(u64::from(effective_ms));
-    let status = loop {
-        if stdout_overflow_flag.load(Ordering::Acquire) {
-            terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
-            return Err(KernelError::PolicyDenied(format!(
+    #[cfg(unix)]
+    let (status, stdout_bytes, stderr_bytes) = {
+        let out = srx_sys::run_confined_pipes_unix(
+            &mut child,
+            stdin_bytes,
+            MAX_SN_SHADER_ENVELOPE_BYTES,
+            MAX_SN_SHADER_STDERR_BYTES,
+            Duration::from_millis(u64::from(effective_ms)),
+        )
+        .map_err(|err| match err {
+            srx_sys::ConfinedPipeError::Timeout => {
+                KernelError::PolicyDenied("sn-shader timeout".to_owned())
+            }
+            srx_sys::ConfinedPipeError::PipeHeldOpenAfterExit => {
+                KernelError::PolicyDenied("sn-shader timeout: pipe held open after exit".to_owned())
+            }
+            srx_sys::ConfinedPipeError::StdoutLimitExceeded => KernelError::PolicyDenied(format!(
                 "confined command stdout exceeds {MAX_SN_SHADER_ENVELOPE_BYTES} byte limit"
-            )));
-        }
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
-                    return Err(KernelError::PolicyDenied("sn-shader timeout".to_owned()));
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            )),
+            srx_sys::ConfinedPipeError::Io(msg) => {
+                KernelError::PolicyDenied(format!("confined command I/O failed: {msg}"))
             }
-            Err(e) => {
-                terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
-                return Err(KernelError::PolicyDenied(format!(
-                    "confined command wait failed: {e}"
-                )));
-            }
-        }
+        })?;
+        (out.status, out.stdout, out.stderr)
     };
 
-    // Never call kill_process_group after try_wait has reaped the leader PID (PID-reuse risk).
-    let pipe_deadline = Instant::now() + TERMINATE_GRACE;
-    let (stdout_bytes, stdout_overflow) = match stdout_rx {
-        Some(rx) => match recv_with_deadline(&rx, pipe_deadline) {
-            Ok(pair) => pair,
-            Err(_) if stdout_overflow_flag.load(Ordering::Acquire) => {
+    #[cfg(not(unix))]
+    let (status, stdout_bytes, stderr_bytes) = {
+        let stdout_overflow_flag = Arc::new(AtomicBool::new(false));
+        let mut guard = ChildKillGuard {
+            child: &mut child,
+            armed: true,
+        };
+        let writer_rx = guard
+            .child
+            .stdin
+            .take()
+            .map(|stdin| spawn_stdin_writer(stdin, stdin_bytes.to_vec()))
+            .transpose()?;
+        let stdout_rx = guard
+            .child
+            .stdout
+            .take()
+            .map(|stdout| {
+                spawn_pipe_reader(
+                    stdout,
+                    MAX_SN_SHADER_ENVELOPE_BYTES,
+                    Some(Arc::clone(&stdout_overflow_flag)),
+                )
+            })
+            .transpose()?;
+        let stderr_rx = guard
+            .child
+            .stderr
+            .take()
+            .map(|stderr| spawn_pipe_reader(stderr, MAX_SN_SHADER_STDERR_BYTES, None))
+            .transpose()?;
+        guard.armed = false;
+        drop(guard);
+
+        let deadline = Instant::now() + Duration::from_millis(u64::from(effective_ms));
+        let status = loop {
+            if stdout_overflow_flag.load(Ordering::Acquire) {
+                terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
                 return Err(KernelError::PolicyDenied(format!(
                     "confined command stdout exceeds {MAX_SN_SHADER_ENVELOPE_BYTES} byte limit"
                 )));
             }
-            Err(err) => return Err(pipe_recv_err(err)),
-        },
-        None => (Vec::new(), false),
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
+                        return Err(KernelError::PolicyDenied("sn-shader timeout".to_owned()));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => {
+                    terminate_and_join(&mut child, writer_rx, stdout_rx, stderr_rx);
+                    return Err(KernelError::PolicyDenied(format!(
+                        "confined command wait failed: {e}"
+                    )));
+                }
+            }
+        };
+
+        // Never call kill_process_group after try_wait has reaped the leader PID (PID-reuse risk).
+        let pipe_deadline = Instant::now() + TERMINATE_GRACE;
+        let (stdout_bytes, stdout_overflow) = match stdout_rx {
+            Some(rx) => match recv_with_deadline(&rx, pipe_deadline) {
+                Ok(pair) => pair,
+                Err(_) if stdout_overflow_flag.load(Ordering::Acquire) => {
+                    return Err(KernelError::PolicyDenied(format!(
+                        "confined command stdout exceeds {MAX_SN_SHADER_ENVELOPE_BYTES} byte limit"
+                    )));
+                }
+                Err(err) => return Err(pipe_recv_err(err)),
+            },
+            None => (Vec::new(), false),
+        };
+        // Check overflow before waiting on stderr so a descendant holding stderr open never masks it.
+        if stdout_overflow || stdout_overflow_flag.load(Ordering::Acquire) {
+            return Err(KernelError::PolicyDenied(format!(
+                "confined command stdout exceeds {MAX_SN_SHADER_ENVELOPE_BYTES} byte limit"
+            )));
+        }
+        let (stderr_bytes, _) = match stderr_rx {
+            Some(rx) => recv_with_deadline(&rx, pipe_deadline).map_err(pipe_recv_err)?,
+            None => (Vec::new(), false),
+        };
+        if let Some(rx) = writer_rx {
+            let _ = recv_with_deadline(&rx, Instant::now() + WRITER_NORMAL_GRACE);
+        }
+        (status, stdout_bytes, stderr_bytes)
     };
-    // Check overflow before waiting on stderr so a descendant holding stderr open never masks it.
-    if stdout_overflow || stdout_overflow_flag.load(Ordering::Acquire) {
-        return Err(KernelError::PolicyDenied(format!(
-            "confined command stdout exceeds {MAX_SN_SHADER_ENVELOPE_BYTES} byte limit"
-        )));
-    }
-    let (stderr_bytes, _) = match stderr_rx {
-        Some(rx) => recv_with_deadline(&rx, pipe_deadline).map_err(pipe_recv_err)?,
-        None => (Vec::new(), false),
-    };
-    if let Some(rx) = writer_rx {
-        let _ = recv_with_deadline(&rx, Instant::now() + WRITER_NORMAL_GRACE);
-    }
 
     if !status.success() {
         let safe_err = scrub_stderr_message(&stderr_bytes);

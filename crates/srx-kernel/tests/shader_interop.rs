@@ -723,16 +723,17 @@ fn live_sn_shader_binary_rejects_over_budget_shader() {
 fn confined_stdio_command_times_out_when_grandchild_holds_pipe_after_child_exit() {
     let dir = make_temp_dir("grandchild-after-exit");
     let pidfile = dir.0.join("grandchild.pid");
+    let pid_arg = pidfile.to_string_lossy().into_owned();
     let script = dir.0.join("spawn-and-exit.sh");
     // Leader exits immediately while background grandchild inherits stdout/stderr.
-    // Record PID so the test cleans up the orphan process on exit.
-    let body = format!(
-        "#!/bin/sh\n/bin/sleep 10 &\necho $! > '{}'\nexit 0\n",
-        pidfile.display()
+    // Pass pidfile as $1 so no path quoting occurs inside the shell script.
+    write_file_mode(
+        &script,
+        b"#!/bin/sh\n/bin/sleep 10 &\necho $! > \"$1\"\nexit 0\n",
+        0o700,
     );
-    write_file_mode(&script, body.as_bytes(), 0o700);
     let start = Instant::now();
-    let err = match run_confined_stdio_command(&script, &[], b"", 500) {
+    let err = match run_confined_stdio_command(&script, &[&pid_arg], b"", 500) {
         Ok(out) => panic!(
             "must time out when grandchild holds pipe open, got {} bytes",
             out.len()
@@ -740,14 +741,6 @@ fn confined_stdio_command_times_out_when_grandchild_holds_pipe_after_child_exit(
         Err(err) => err,
     };
     let elapsed_ms = start.elapsed().as_millis();
-    if let Ok(pid_text) = std::fs::read_to_string(&pidfile) {
-        let pid = pid_text.trim();
-        if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
-            let _ = std::process::Command::new("/bin/kill")
-                .args(["-9", pid])
-                .status();
-        }
-    }
     assert!(
         matches!(err, KernelError::PolicyDenied(ref msg) if msg.contains("pipe held open after exit")),
         "unexpected error: {err:?}"
@@ -755,6 +748,36 @@ fn confined_stdio_command_times_out_when_grandchild_holds_pipe_after_child_exit(
     assert!(
         elapsed_ms < 1_500,
         "pipe deadline took too long: {elapsed_ms} ms"
+    );
+    let pid_text = std::fs::read_to_string(&pidfile).unwrap_or_default();
+    let pid = pid_text.trim();
+    assert!(
+        !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()),
+        "missing valid grandchild pid in {}",
+        pidfile.display()
+    );
+    let mut terminated = false;
+    for _ in 0..50 {
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !alive {
+            terminated = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !terminated {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", pid])
+            .status();
+    }
+    assert!(
+        terminated,
+        "expected same-PGID grandchild {pid} to be terminated"
     );
 }
 

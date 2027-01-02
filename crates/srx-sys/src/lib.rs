@@ -4,6 +4,8 @@
 //! Root-confined OS primitives for `srxd`, `srx-kernel`, and CLI offline operations.
 
 mod coalesce;
+#[cfg(unix)]
+pub mod confined_io;
 pub mod daemon_boot;
 #[cfg(feature = "depot")]
 pub mod depot;
@@ -58,6 +60,10 @@ pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
 }
 
 pub use coalesce::{DEFAULT_COALESCE_WINDOW_NS, DefaultEventCoalescer, MAX_COALESCE_PENDING_PATHS};
+#[cfg(unix)]
+pub use confined_io::{
+    CONFINED_PIPE_EXIT_GRACE, ConfinedPipeError, ConfinedPipeOutput, run_confined_pipes_unix,
+};
 pub use daemon_boot::{
     DaemonBootOptions, DaemonBootOutcome, MAX_DAEMON_LOG_BYTES, MAX_DAEMON_LOG_ROTATIONS,
     RotatingPrivateLog, ensure_daemon_ready, reap_stale_socket_if_refused, spawn_detached_daemon,

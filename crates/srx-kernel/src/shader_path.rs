@@ -42,6 +42,11 @@ fn validate_hex_blake3(expected: &str) -> Result<[u8; 32], KernelError> {
     for (idx, pair) in raw.as_chunks::<2>().0.iter().enumerate() {
         out[idx] = (hex_nibble_lower(pair[0])? << 4) | hex_nibble_lower(pair[1])?;
     }
+    if out == [0u8; 32] {
+        return Err(KernelError::PolicyDenied(
+            "expected_blake3 must not be all-zero".to_owned(),
+        ));
+    }
     Ok(out)
 }
 
@@ -361,6 +366,10 @@ mod tests {
         assert!(validate_hex_blake3(&"A".repeat(64)).is_err());
         assert!(validate_hex_blake3(&"a".repeat(63)).is_err());
         assert!(validate_hex_blake3(&"g".repeat(64)).is_err());
+        let zero_err = validate_hex_blake3(&"0".repeat(64));
+        assert!(
+            matches!(zero_err, Err(KernelError::PolicyDenied(ref msg)) if msg.contains("all-zero"))
+        );
     }
 
     #[test]
@@ -402,8 +411,16 @@ mod tests {
             .unwrap_or_else(|e| panic!("expected ok: {e}"));
         assert_eq!(loaded, payload);
 
-        let wrong = "0".repeat(64);
-        assert!(load_confined_user_shader_inner(&root, &file, &wrong, &[], false).is_err());
+        let wrong = "f".repeat(64);
+        assert!(matches!(
+            load_confined_user_shader_inner(&root, &file, &wrong, &[], false),
+            Err(KernelError::PolicyDenied(ref msg)) if msg.contains("mismatch")
+        ));
+        let all_zero = "0".repeat(64);
+        assert!(matches!(
+            load_confined_user_shader_inner(&root, &file, &all_zero, &[], false),
+            Err(KernelError::PolicyDenied(ref msg)) if msg.contains("all-zero")
+        ));
 
         let _ = std::fs::remove_dir_all(&root);
     }
