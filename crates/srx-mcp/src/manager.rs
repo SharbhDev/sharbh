@@ -146,6 +146,8 @@ pub struct StderrRingBuffer {
     buf: VecDeque<u8>,
     max_bytes: usize,
     stream: StreamingSecretScrubber,
+    truncated_bytes: u64,
+    redacted_count: u64,
 }
 
 impl std::fmt::Debug for StderrRingBuffer {
@@ -153,6 +155,8 @@ impl std::fmt::Debug for StderrRingBuffer {
         f.debug_struct("StderrRingBuffer")
             .field("len", &self.buf.len())
             .field("max_bytes", &self.max_bytes)
+            .field("truncated_bytes", &self.truncated_bytes)
+            .field("redacted_count", &self.redacted_count)
             .finish()
     }
 }
@@ -164,18 +168,22 @@ impl StderrRingBuffer {
             buf: VecDeque::new(),
             max_bytes: max_bytes.max(64),
             stream: StreamingSecretScrubber::new(),
+            truncated_bytes: 0,
+            redacted_count: 0,
         }
     }
 
     /// Redacts and appends one diagnostic slice, and removes the oldest bytes past the cap.
     pub fn push_scrubbed(&mut self, text: &str) {
-        let (clean, _) = scrub_mcp_text(text);
+        let (clean, found) = scrub_mcp_text(text);
+        self.redacted_count = self.redacted_count.saturating_add(found as u64);
         let split_found = matches!(
             self.stream.push_chunk(text.as_bytes()),
             srx_policy::ScrubStatus::SecretFound { .. }
         );
         // If a secret spans across chunk boundaries, redact the entire tail window.
         let to_store = if split_found && clean == text {
+            self.redacted_count = self.redacted_count.saturating_add(1);
             self.buf.clear();
             "[REDACTED:ENCODED_SECRET]"
         } else {
@@ -184,6 +192,7 @@ impl StderrRingBuffer {
         for &b in to_store.as_bytes() {
             if self.buf.len() >= self.max_bytes {
                 self.buf.pop_front();
+                self.truncated_bytes = self.truncated_bytes.saturating_add(1);
             }
             self.buf.push_back(b);
         }
@@ -193,6 +202,18 @@ impl StderrRingBuffer {
     pub fn contents(&self) -> String {
         let bytes: Vec<u8> = self.buf.iter().copied().collect();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Returns total evicted bytes dropped past `max_bytes`.
+    #[must_use]
+    pub const fn truncated_bytes(&self) -> u64 {
+        self.truncated_bytes
+    }
+
+    /// Returns total secret redactions applied.
+    #[must_use]
+    pub const fn redacted_count(&self) -> u64 {
+        self.redacted_count
     }
 }
 

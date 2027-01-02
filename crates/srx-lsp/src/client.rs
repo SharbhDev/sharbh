@@ -834,23 +834,32 @@ impl Drop for StdioLspTransport {
 pub struct SandboxedLspTransport {
     provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
     handle: srx_sandbox::SandboxHandle,
+    peer_id: String,
+    pid: u32,
+    started_ns: i64,
+    stderr_drain: Option<srx_sandbox::StderrDrainHandle>,
+    reaped: bool,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
 
+fn now_epoch_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
 impl SandboxedLspTransport {
-    /// Validates `spec` and spawns the language server through `provider.spawn_piped`.
-    pub fn spawn(
+    fn build_lsp_sandbox_spec(
         spec: &LspServerSpec,
-        provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
         tier: srx_proto::SandboxTier,
-    ) -> Result<Self, LspError> {
-        use srx_sandbox::SandboxSpec;
+    ) -> Result<srx_sandbox::SandboxSpec, LspError> {
         spec.validate()?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(spec.command.clone());
         command.extend(spec.args.iter().cloned());
-        let sandbox_spec = SandboxSpec {
+        Ok(srx_sandbox::SandboxSpec {
             session_id: srx_proto::SessionId([0u8; 16]),
             requested_tier: tier,
             egress_tier: srx_proto::EgressTier::AirgapLocal,
@@ -868,16 +877,109 @@ impl SandboxedLspTransport {
             allow_unix_socket_dir: None,
             inherit_handles: Vec::new(),
             allow_debugger: false,
-        };
+        })
+    }
+
+    /// Validates `spec` and spawns the language server through `provider.spawn_piped`.
+    pub fn spawn(
+        spec: &LspServerSpec,
+        provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
+        tier: srx_proto::SandboxTier,
+    ) -> Result<Self, LspError> {
+        let sandbox_spec = Self::build_lsp_sandbox_spec(spec, tier)?;
+        let started_ns = now_epoch_ns();
+        let peer_id = format!("lsp:{}", spec.language_id);
         let child = provider
             .spawn_piped(&sandbox_spec)
             .map_err(|e| LspError::InvalidInput(format!("sandboxed LSP spawn failed: {e}")))?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
         Ok(Self {
             provider,
             handle: child.handle,
+            peer_id,
+            pid: child.pid,
+            started_ns,
+            stderr_drain,
+            reaped: false,
             stdin: child.stdin,
             stdout: BufReader::new(child.stdout),
         })
+    }
+
+    /// Validates `spec`, enforces `bin-locks.toml` pinning (or TOFU auto-pin for operator-local
+    /// read-only air-gapped tools), and spawns via `provider.spawn_piped_pinned`.
+    pub fn spawn_pinned(
+        spec: &LspServerSpec,
+        provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
+        tier: srx_proto::SandboxTier,
+        lock_path: &std::path::Path,
+        policy: &srx_sandbox::BinLockPolicy,
+        now_secs: u64,
+    ) -> Result<(Self, srx_sandbox::PinVerifyOutcome), LspError> {
+        let sandbox_spec = Self::build_lsp_sandbox_spec(spec, tier)?;
+        let started_ns = now_epoch_ns();
+        let peer_id = format!("lsp:{}", spec.language_id);
+        let (child, outcome) = provider
+            .spawn_piped_pinned(&sandbox_spec, lock_path, policy, now_secs)
+            .map_err(|e| {
+                LspError::InvalidInput(format!("sandboxed pinned LSP spawn failed: {e}"))
+            })?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
+        Ok((
+            Self {
+                provider,
+                handle: child.handle,
+                peer_id,
+                pid: child.pid,
+                started_ns,
+                stderr_drain,
+                reaped: false,
+                stdin: child.stdin,
+                stdout: BufReader::new(child.stdout),
+            },
+            outcome,
+        ))
+    }
+
+    /// Returns the spawned language server process ID.
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Returns `(contents, truncated_bytes, redacted_count)` from the scrubbed `stderr` ring buffer.
+    #[must_use]
+    pub fn stderr_snapshot(&self) -> (String, u64, u64) {
+        self.stderr_drain
+            .as_ref()
+            .map_or_else(Default::default, srx_sandbox::StderrDrainHandle::snapshot)
+    }
+
+    /// Terminates the server tree, joins `stderr` draining, and returns a uniform reap record.
+    pub fn reap_recorded(
+        &mut self,
+        reason: srx_sandbox::SandboxReapReason,
+    ) -> Result<srx_sandbox::SandboxProcessReapRecord, LspError> {
+        let rec = self
+            .provider
+            .reap_tree_recorded(
+                &self.handle,
+                &self.peer_id,
+                self.pid,
+                self.started_ns,
+                reason,
+                self.stderr_drain.take(),
+                std::time::Duration::from_millis(200),
+            )
+            .map_err(|e| LspError::InvalidInput(format!("sandboxed LSP reap failed: {e}")))?;
+        self.reaped = true;
+        Ok(rec)
     }
 }
 
@@ -900,8 +1002,14 @@ impl LspTransport for SandboxedLspTransport {
 
 impl Drop for SandboxedLspTransport {
     fn drop(&mut self) {
-        use srx_sandbox::SandboxProvider;
-        let _ = self.provider.terminate_tree(&self.handle);
+        if !self.reaped {
+            use srx_sandbox::SandboxProvider;
+            let _ = self.provider.terminate_tree(&self.handle);
+            self.reaped = true;
+        }
+        if let Some(drain) = self.stderr_drain.take() {
+            let _ = drain.finish();
+        }
     }
 }
 
@@ -2227,6 +2335,65 @@ mod batch_ah_tests {
         let echoed = tx.recv()?;
         assert_eq!(echoed, Some(msg));
         drop(tx);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandboxed_lsp_transport_pinned_drains_scrubbed_stderr_and_records_reap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let fake_gh = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("srx-lsp-reap-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let real_bin = dir.join("mock-lsp-bin");
+        let link_bin = dir.join("mock-lsp-link");
+        let lock_path = dir.join("state").join(srx_sandbox::BIN_LOCKS_FILENAME);
+        std::fs::write(
+            &real_bin,
+            format!("#!/bin/sh\nprintf 'leak={fake_gh}\\n' >&2\nexec /bin/cat\n"),
+        )?;
+        std::fs::set_permissions(&real_bin, std::fs::Permissions::from_mode(0o755))?;
+        symlink(&real_bin, &link_bin)?;
+
+        let spec = LspServerSpec {
+            language_id: "rust".to_owned(),
+            command: link_bin.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            workspace_root: dir.clone(),
+            env_allowlist: BTreeMap::new(),
+        };
+        let provider = std::sync::Arc::new(srx_sandbox::LocalSandboxProvider::new(false));
+        let policy = srx_sandbox::BinLockPolicy {
+            tool_id: "lsp:mock-reap".to_owned(),
+            provenance: srx_sandbox::ToolProvenance::OperatorLocal,
+            read_only: true,
+            egress_tier: srx_proto::EgressTier::AirgapLocal,
+        };
+        let (mut tx, out) = SandboxedLspTransport::spawn_pinned(
+            &spec,
+            provider,
+            srx_proto::SandboxTier::Tier3WorktreeOnly,
+            &lock_path,
+            &policy,
+            40,
+        )?;
+        assert!(matches!(out, srx_sandbox::PinVerifyOutcome::AutoPinned(_)));
+        let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        tx.send(&msg)?;
+        assert_eq!(tx.recv()?, Some(msg));
+        let rec = tx.reap_recorded(srx_sandbox::SandboxReapReason::Shutdown)?;
+        assert_eq!(rec.peer_id, "lsp:rust");
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+        assert!(!rec.stderr_tail.contains(&fake_gh));
+        assert!(rec.stderr_redacted_count >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

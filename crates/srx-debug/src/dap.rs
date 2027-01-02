@@ -774,11 +774,35 @@ pub fn exchange_dap_request_with_clock<R: std::io::BufRead, W: std::io::Write>(
 pub struct SandboxedDapClient {
     provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
     handle: srx_sandbox::SandboxHandle,
+    peer_id: String,
+    pid: u32,
+    started_ns: i64,
+    stderr_drain: Option<srx_sandbox::StderrDrainHandle>,
+    reaped: bool,
     stdin: std::process::ChildStdin,
     stdout: std::io::BufReader<std::process::ChildStdout>,
     state: DapSessionState,
     console: crate::disasm::AnsiDebugConsole,
     drained_events: Vec<DapMessage>,
+}
+
+#[cfg(feature = "worker")]
+fn now_epoch_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(feature = "worker")]
+fn dap_peer_id(spec: &srx_sandbox::SandboxSpec) -> String {
+    let name = spec
+        .command
+        .first()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("adapter");
+    format!("dap:{name}")
 }
 
 #[cfg(feature = "worker")]
@@ -842,12 +866,23 @@ impl SandboxedDapClient {
         spec: &srx_sandbox::SandboxSpec,
         provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
     ) -> Result<Self, DebugError> {
+        let started_ns = now_epoch_ns();
+        let peer_id = dap_peer_id(spec);
         let child = provider
             .spawn_piped(spec)
             .map_err(|e| DebugError::PolicyDenied(format!("sandboxed DAP spawn failed: {e}")))?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
         Ok(Self {
             provider,
             handle: child.handle,
+            peer_id,
+            pid: child.pid,
+            started_ns,
+            stderr_drain,
+            reaped: false,
             stdin: child.stdin,
             stdout: std::io::BufReader::new(child.stdout),
             state: DapSessionState::new(),
@@ -864,15 +899,26 @@ impl SandboxedDapClient {
         policy: &srx_sandbox::BinLockPolicy,
         now_secs: u64,
     ) -> Result<(Self, srx_sandbox::PinVerifyOutcome), DebugError> {
+        let started_ns = now_epoch_ns();
+        let peer_id = dap_peer_id(spec);
         let (child, outcome) = provider
             .spawn_piped_pinned(spec, lock_path, policy, now_secs)
             .map_err(|e| {
                 DebugError::PolicyDenied(format!("sandboxed pinned DAP spawn failed: {e}"))
             })?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
         Ok((
             Self {
                 provider,
                 handle: child.handle,
+                peer_id,
+                pid: child.pid,
+                started_ns,
+                stderr_drain,
+                reaped: false,
                 stdin: child.stdin,
                 stdout: std::io::BufReader::new(child.stdout),
                 state: DapSessionState::new(),
@@ -881,6 +927,41 @@ impl SandboxedDapClient {
             },
             outcome,
         ))
+    }
+
+    /// Returns the spawned adapter process ID.
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Returns `(contents, truncated_bytes, redacted_count)` from the scrubbed `stderr` ring buffer.
+    #[must_use]
+    pub fn stderr_snapshot(&self) -> (String, u64, u64) {
+        self.stderr_drain
+            .as_ref()
+            .map_or_else(Default::default, srx_sandbox::StderrDrainHandle::snapshot)
+    }
+
+    /// Terminates the adapter tree, joins `stderr` draining, and returns a uniform reap record.
+    pub fn reap_recorded(
+        &mut self,
+        reason: srx_sandbox::SandboxReapReason,
+    ) -> Result<srx_sandbox::SandboxProcessReapRecord, DebugError> {
+        let rec = self
+            .provider
+            .reap_tree_recorded(
+                &self.handle,
+                &self.peer_id,
+                self.pid,
+                self.started_ns,
+                reason,
+                self.stderr_drain.take(),
+                std::time::Duration::from_millis(200),
+            )
+            .map_err(|e| DebugError::PolicyDenied(format!("sandboxed DAP reap failed: {e}")))?;
+        self.reaped = true;
+        Ok(rec)
     }
 
     /// Returns the active [`DapSessionState`].
@@ -972,8 +1053,14 @@ impl SandboxedDapClient {
 #[cfg(feature = "worker")]
 impl Drop for SandboxedDapClient {
     fn drop(&mut self) {
-        use srx_sandbox::SandboxProvider;
-        let _ = self.provider.terminate_tree(&self.handle);
+        if !self.reaped {
+            use srx_sandbox::SandboxProvider;
+            let _ = self.provider.terminate_tree(&self.handle);
+            self.reaped = true;
+        }
+        if let Some(drain) = self.stderr_drain.take() {
+            let _ = drain.finish();
+        }
     }
 }
 
@@ -1511,6 +1598,51 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(all(unix, feature = "worker"))]
+    #[test]
+    fn sandboxed_dap_client_drains_scrubbed_stderr_and_records_reap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+        let fake_gh = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+        let spec = srx_sandbox::SandboxSpec {
+            session_id: srx_proto::SessionId([11u8; 16]),
+            requested_tier: srx_proto::SandboxTier::Tier3WorktreeOnly,
+            egress_tier: srx_proto::EgressTier::AirgapLocal,
+            worktree_root: std::env::temp_dir().to_string_lossy().into_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                format!("printf 'leak={fake_gh}\\n' >&2; exec /bin/cat"),
+            ],
+            clean_env: BTreeMap::new(),
+            wall_timeout: std::time::Duration::from_secs(30),
+            memory_limit_bytes: 512 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            max_pids: 32,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: false,
+        };
+        let provider = std::sync::Arc::new(srx_sandbox::LocalSandboxProvider::new(false));
+        let mut client = SandboxedDapClient::spawn_piped_spec(&spec, provider)?;
+        let req = client.state_mut().build_threads_request();
+        let wire = encode_dap_frame(&req)?;
+        client.stdin.write_all(&wire)?;
+        client.stdin.flush()?;
+        assert_eq!(read_dap_frame_from_bufread(&mut client.stdout)?, Some(req));
+        let rec = client.reap_recorded(srx_sandbox::SandboxReapReason::Shutdown)?;
+        assert!(rec.peer_id.starts_with("dap:"));
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+        assert!(!rec.stderr_tail.contains(&fake_gh));
+        assert!(rec.stderr_redacted_count >= 1);
         Ok(())
     }
 }

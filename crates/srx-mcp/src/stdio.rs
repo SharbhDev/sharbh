@@ -772,8 +772,16 @@ enum McpChildProcess {
     Sandboxed {
         provider: Arc<srx_sandbox::LocalSandboxProvider>,
         handle: srx_sandbox::SandboxHandle,
+        pid: u32,
         terminated: bool,
     },
+}
+
+fn now_epoch_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 fn prepare_mcp_spawn_env(
@@ -853,6 +861,7 @@ fn sha256_bytes_to_lower_hex(bytes: &[u8; 32]) -> String {
 pub struct StdioMcpClient {
     server_id: String,
     child: McpChildProcess,
+    started_ns: i64,
     exit_status: Option<ExitStatus>,
     stdin: Option<ChildStdin>,
     stdout_rx: Option<Receiver<Result<Option<Vec<u8>>, McpError>>>,
@@ -930,6 +939,7 @@ impl StdioMcpClient {
         Self {
             server_id,
             child,
+            started_ns: now_epoch_ns(),
             exit_status: None,
             stdin: Some(stdin),
             stdout_rx: Some(stdout_rx),
@@ -1065,6 +1075,7 @@ impl StdioMcpClient {
             McpChildProcess::Sandboxed {
                 provider,
                 handle: child.handle,
+                pid: child.pid,
                 terminated: false,
             },
             child.stdin,
@@ -1150,6 +1161,7 @@ impl StdioMcpClient {
             McpChildProcess::Sandboxed {
                 provider,
                 handle,
+                pid: _,
                 terminated,
             } => {
                 if !*terminated {
@@ -1160,6 +1172,35 @@ impl StdioMcpClient {
             }
         }
         join_pipe_readers(&mut self.stdout_thread, &mut self.stderr_thread);
+    }
+
+    /// Terminates the MCP child process, joins pipe readers, and returns a uniform reap record.
+    pub fn reap_recorded(
+        &mut self,
+        reason: srx_sandbox::SandboxReapReason,
+    ) -> srx_sandbox::SandboxProcessReapRecord {
+        let (instance_id, pid) = match &self.child {
+            McpChildProcess::Direct(c) => ("direct".to_owned(), c.id()),
+            McpChildProcess::Sandboxed { handle, pid, .. } => (handle.instance_id.clone(), *pid),
+        };
+        self.terminate_and_join();
+        let reaped_ns = now_epoch_ns().max(self.started_ns);
+        let (stderr_tail, stderr_truncated_bytes, stderr_redacted_count) = self
+            .stderr_ring
+            .lock()
+            .map(|r| (r.contents(), r.truncated_bytes(), r.redacted_count()))
+            .unwrap_or_default();
+        srx_sandbox::SandboxProcessReapRecord {
+            peer_id: format!("mcp:{}", self.server_id),
+            instance_id,
+            pid,
+            started_ns: self.started_ns,
+            reaped_ns,
+            reason,
+            stderr_tail,
+            stderr_truncated_bytes,
+            stderr_redacted_count,
+        }
     }
 
     fn write_and_read_response(
@@ -1438,6 +1479,7 @@ impl StdioMcpClient {
             McpChildProcess::Sandboxed {
                 provider,
                 handle,
+                pid: _,
                 terminated,
             } => {
                 if !*terminated {
@@ -1683,6 +1725,67 @@ mod tests {
             ),
             Err(McpError::UnpinnedLauncher { .. })
         ));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_mcp_client_reap_recorded_captures_scrubbed_stderr_and_timestamps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let fake_gh = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("srx-mcp-reap-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let real_bin = dir.join("mock-mcp-reap-bin");
+        let link_bin = dir.join("mock-mcp-reap-link");
+        let lock_path = dir.join("state").join(srx_sandbox::BIN_LOCKS_FILENAME);
+        fs::write(
+            &real_bin,
+            format!(
+                "#!/bin/sh\nprintf 'leak={fake_gh}\\n' >&2\nwhile IFS= read -r _line; do\n  printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}\\n'\n  break\ndone\n"
+            ),
+        )?;
+        fs::set_permissions(&real_bin, fs::Permissions::from_mode(0o755))?;
+        symlink(&real_bin, &link_bin)?;
+
+        let spec = McpServerSpec {
+            server_id: "local-mcp-reap".to_owned(),
+            binary_path: link_bin.to_string_lossy().into_owned(),
+            expected_sha256: None,
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+        };
+        let provider = Arc::new(srx_sandbox::LocalSandboxProvider::new(false));
+        let local_policy = srx_sandbox::BinLockPolicy {
+            tool_id: "mcp:local-reap".to_owned(),
+            provenance: srx_sandbox::ToolProvenance::OperatorLocal,
+            read_only: true,
+            egress_tier: srx_proto::EgressTier::AirgapLocal,
+        };
+        let (mut client, out) = StdioMcpClient::spawn_sandboxed_pinned(
+            &spec,
+            &BTreeMap::new(),
+            provider,
+            srx_proto::SandboxTier::Tier3WorktreeOnly,
+            &dir,
+            &lock_path,
+            &local_policy,
+            50,
+        )?;
+        assert!(matches!(out, srx_sandbox::PinVerifyOutcome::AutoPinned(_)));
+        client.ping()?;
+        let rec = client.reap_recorded(srx_sandbox::SandboxReapReason::Shutdown);
+        assert_eq!(rec.peer_id, "mcp:local-mcp-reap");
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+        assert!(!rec.stderr_tail.contains(&fake_gh));
+        assert!(rec.stderr_redacted_count >= 1);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

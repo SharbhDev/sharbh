@@ -543,7 +543,19 @@ impl<R: BufRead, W: Write> AcpStreamClient<R, W> {
 pub struct SandboxedAcpSession {
     provider: Arc<LocalSandboxProvider>,
     handle: SandboxHandle,
+    peer_id: String,
+    pid: u32,
+    started_ns: i64,
+    stderr_drain: Option<srx_sandbox::StderrDrainHandle>,
+    reaped: bool,
     client: AcpStreamClient<BufReader<ChildStdout>, ChildStdin>,
+}
+
+fn now_epoch_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 impl SandboxedAcpSession {
@@ -557,11 +569,52 @@ impl SandboxedAcpSession {
     pub fn sandbox_handle(&self) -> &SandboxHandle {
         &self.handle
     }
+
+    /// Returns the spawned child process ID.
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Returns `(contents, truncated_bytes, redacted_count)` from the scrubbed `stderr` ring buffer.
+    #[must_use]
+    pub fn stderr_snapshot(&self) -> (String, u64, u64) {
+        self.stderr_drain
+            .as_ref()
+            .map_or_else(Default::default, srx_sandbox::StderrDrainHandle::snapshot)
+    }
+
+    /// Terminates the process tree, joins `stderr` draining, and returns a uniform reap record.
+    pub fn reap_recorded(
+        &mut self,
+        reason: srx_sandbox::SandboxReapReason,
+    ) -> Result<srx_sandbox::SandboxProcessReapRecord, AcpClientError> {
+        let rec = self
+            .provider
+            .reap_tree_recorded(
+                &self.handle,
+                &self.peer_id,
+                self.pid,
+                self.started_ns,
+                reason,
+                self.stderr_drain.take(),
+                Duration::from_millis(200),
+            )
+            .map_err(|e| AcpClientError::Transport(format!("sandbox reap failed: {e}")))?;
+        self.reaped = true;
+        Ok(rec)
+    }
 }
 
 impl Drop for SandboxedAcpSession {
     fn drop(&mut self) {
-        let _ = self.provider.terminate_tree(&self.handle);
+        if !self.reaped {
+            let _ = self.provider.terminate_tree(&self.handle);
+            self.reaped = true;
+        }
+        if let Some(drain) = self.stderr_drain.take() {
+            let _ = drain.finish();
+        }
     }
 }
 
@@ -659,14 +712,32 @@ impl ExternalAcpExecutor {
         host_env: &[(String, String)],
     ) -> Result<SandboxedAcpSession, AcpClientError> {
         let spec = self.build_sandbox_spec(host_env);
+        let started_ns = now_epoch_ns();
+        let peer_id = format!(
+            "acp:{}",
+            self.config
+                .binary_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("external")
+        );
         let child = self
             .provider
             .spawn_piped(&spec)
             .map_err(|e| AcpClientError::Transport(format!("sandbox spawn_piped failed: {e}")))?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
         let client = AcpStreamClient::new(BufReader::new(child.stdout), child.stdin);
         Ok(SandboxedAcpSession {
             provider: Arc::clone(&self.provider),
             handle: child.handle,
+            peer_id,
+            pid: child.pid,
+            started_ns,
+            stderr_drain,
+            reaped: false,
             client,
         })
     }
@@ -680,6 +751,15 @@ impl ExternalAcpExecutor {
         now_secs: u64,
     ) -> Result<(SandboxedAcpSession, srx_sandbox::PinVerifyOutcome), AcpClientError> {
         let spec = self.build_sandbox_spec(host_env);
+        let started_ns = now_epoch_ns();
+        let peer_id = format!(
+            "acp:{}",
+            self.config
+                .binary_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("external")
+        );
         let (child, outcome) = self
             .provider
             .spawn_piped_pinned(&spec, lock_path, policy, now_secs)
@@ -691,11 +771,20 @@ impl ExternalAcpExecutor {
                     AcpClientError::Transport(format!("sandbox spawn_piped_pinned failed: {other}"))
                 }
             })?;
+        let stderr_drain = Some(srx_sandbox::spawn_stderr_ring_drain(
+            child.stderr,
+            srx_sandbox::MAX_STDERR_RING_BYTES,
+        ));
         let client = AcpStreamClient::new(BufReader::new(child.stdout), child.stdin);
         Ok((
             SandboxedAcpSession {
                 provider: Arc::clone(&self.provider),
                 handle: child.handle,
+                peer_id,
+                pid: child.pid,
+                started_ns,
+                stderr_drain,
+                reaped: false,
                 client,
             },
             outcome,
@@ -904,6 +993,44 @@ mod tests {
             Err(AcpClientError::PolicyDenied(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandboxed_acp_session_drains_scrubbed_stderr_and_records_reap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fake_gh = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+        let provider = Arc::new(LocalSandboxProvider::new(false));
+        let cfg = AcpClientConfig {
+            binary_path: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".to_owned(),
+                format!("printf 'leak={fake_gh}\\n' >&2; exec /bin/cat"),
+            ],
+            cwd: std::env::temp_dir(),
+            env_allowlist: vec!["PATH".to_owned()],
+            tier: ByoExecutionTier::ByoProxyInjected,
+            sandbox_tier: SandboxTier::Tier3WorktreeOnly,
+            egress_tier: EgressTier::AirgapLocal,
+            strict_airgap_required: false,
+            request_timeout: Duration::from_secs(5),
+        };
+        let exec = ExternalAcpExecutor::new(provider, cfg)?;
+        let mut session = exec.spawn(&[("PATH".to_owned(), "/usr/bin:/bin".to_owned())])?;
+        session.client_mut().write_json_line(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "ready": true }
+        }))?;
+        let (result, _, _) = session.client_mut().read_response_with_updates(1)?;
+        assert_eq!(result["ready"], true);
+        let rec = session.reap_recorded(srx_sandbox::SandboxReapReason::Shutdown)?;
+        assert!(rec.peer_id.starts_with("acp:"));
+        assert!(rec.pid > 0);
+        assert!(rec.reaped_ns >= rec.started_ns);
+        assert!(!rec.stderr_tail.contains(&fake_gh));
+        assert!(rec.stderr_redacted_count >= 1);
         Ok(())
     }
 }
