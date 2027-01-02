@@ -323,3 +323,76 @@ fn deep_dream_invisible_bidi_secrets_and_expanded_keys_blocked() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ledger_recover_discards_torn_multibyte_utf8_tail() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("srx-dream-utf8-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let ledger_path = dir.join("dream.jsonl");
+    let ledger = DreamLedger::open(&ledger_path).unwrap_or_else(|e| panic!("open: {e}"));
+    let rec = DreamJournalRecord {
+        round: 1,
+        candidate_id: "caf\u{e9}-1".to_owned(),
+        tree_sha384: Sha384Digest([3u8; 48]),
+        prompt_sha256: compute_prompt_digest("p"),
+        disposition: Disposition::Hold,
+        oracle_receipt_id: None,
+        oracle_verdict: None,
+        stop_reason: None,
+        eval_utc: "2026-12-21T12:00:00Z".to_owned(),
+        source_trust_rank: TrustRank::UntrustedExternal,
+    };
+    ledger
+        .append(&rec)
+        .unwrap_or_else(|e| panic!("append non-ASCII record: {e}"));
+
+    // A crash inside `write_all` cuts the next record inside the two-byte `é` sequence.
+    let mut torn = fs::read(&ledger_path).unwrap_or_else(|e| panic!("read: {e}"));
+    torn.extend_from_slice(b"{\"round\":2,\"candidate_id\":\"caf\xC3");
+    fs::write(&ledger_path, &torn).unwrap_or_else(|e| panic!("seed torn tail: {e}"));
+    let recovered = ledger
+        .recover()
+        .unwrap_or_else(|e| panic!("recover must discard a torn UTF-8 tail: {e}"));
+    assert_eq!(recovered.records.len(), 1);
+    assert_eq!(recovered.records[0].candidate_id, "caf\u{e9}-1");
+    assert!(recovered.truncated_tail_discarded);
+
+    // The next append repairs the torn tail and recovery sees a clean ledger.
+    let rec2 = DreamJournalRecord {
+        round: 2,
+        candidate_id: "caf\u{e9}-2".to_owned(),
+        ..rec.clone()
+    };
+    ledger
+        .append(&rec2)
+        .unwrap_or_else(|e| panic!("append after torn tail: {e}"));
+    let recovered = ledger.recover().unwrap_or_else(|e| panic!("recover: {e}"));
+    assert_eq!(recovered.records.len(), 2);
+    assert_eq!(recovered.completed_rounds, 2);
+    assert!(!recovered.truncated_tail_discarded);
+
+    // Invalid UTF-8 in a non-trailing line stays a hard error.
+    let mut corrupt = serde_json::to_vec(&rec).unwrap_or_else(|e| panic!("serialize: {e}"));
+    let e_acute = corrupt
+        .windows(2)
+        .position(|w| w == [0xC3, 0xA9])
+        .unwrap_or_else(|| panic!("serialized record must hold the UTF-8 bytes of `é`"));
+    // Keep the lone lead byte `0xC3` and drop its continuation byte `0xA9`.
+    corrupt.remove(e_acute + 1);
+    corrupt.push(b'\n');
+    corrupt.extend_from_slice(&fs::read(&ledger_path).unwrap_or_else(|e| panic!("read: {e}")));
+    fs::write(&ledger_path, &corrupt).unwrap_or_else(|e| panic!("seed corrupt line: {e}"));
+    match ledger.recover() {
+        Err(DreamError::Ledger(msg)) => assert!(
+            msg.contains("corrupt non-trailing ledger line 1:"),
+            "unexpected ledger error: {msg}"
+        ),
+        other => panic!("expected a corrupt line 1 error, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

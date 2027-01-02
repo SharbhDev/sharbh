@@ -187,13 +187,16 @@ impl DreamLedger {
                 self.path.display()
             )));
         }
-        let raw = String::from_utf8(buf)
-            .map_err(|e| DreamError::Ledger(format!("ledger is not valid UTF-8: {e}")))?;
-        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        // Split on bytes so a crash inside a multi-byte UTF-8 char only tears the last line.
+        let lines: Vec<&[u8]> = buf
+            .split(|b| *b == b'\n')
+            .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+            .filter(|l| !std::str::from_utf8(l).is_ok_and(|s| s.trim().is_empty()))
+            .collect();
         let mut state = DreamRecoveryState::default();
 
         for (idx, line) in lines.iter().enumerate() {
-            match serde_json::from_str::<DreamJournalRecord>(line) {
+            match serde_json::from_slice::<DreamJournalRecord>(line) {
                 Ok(record) => {
                     if record.round > state.completed_rounds {
                         state.completed_rounds = record.round;
