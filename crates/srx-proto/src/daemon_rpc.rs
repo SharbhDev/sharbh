@@ -2373,6 +2373,8 @@ pub const CMD_SESSION_PIVOT: u16 = 0x0152;
 pub const CMD_SESSION_PIVOT_STATUS: u16 = 0x0153;
 /// Records a cookie-verified `OSC 7501` status update for dual-channel pivot gating (`CMD_SESSION_OSC7501`).
 pub const CMD_SESSION_OSC7501: u16 = 0x0154;
+/// Records a one-time `UserGlobal` acknowledgment for `BestEffort` OS confinement (`CMD_CONFINEMENT_ACK_RECORD`).
+pub const CMD_CONFINEMENT_ACK_RECORD: u16 = 0x0155;
 /// Hook silence window (`120 s`) before `OSC 7501` fallback may authorize a session pivot.
 pub const PIVOT_OSC7501_FALLBACK_NS: i64 = 120 * 1_000_000_000;
 /// Maximum persisted transcript bytes carried back when returning from `srx-pty --resume`.
@@ -8039,6 +8041,26 @@ pub enum SessionPivotSignal {
     Osc7501Fallback,
 }
 
+/// Request payload for `CMD_CONFINEMENT_ACK_RECORD` (`0x0155`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfinementAckRecordReq {
+    pub host_id: String,
+    pub os: String,
+    pub backend_id: String,
+}
+
+/// Response payload for `CMD_CONFINEMENT_ACK_RECORD` (`0x0155`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfinementAckRecordResp {
+    pub host_id: String,
+    pub os: String,
+    pub backend_id: String,
+    pub acknowledged_ns: i64,
+    pub layer: String,
+}
+
 /// Request payload for `CMD_SESSION_OSC7501` (`0x0154`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -8120,6 +8142,7 @@ mod session_pivot_tests {
         assert_eq!(CMD_SESSION_PIVOT, 0x0152);
         assert_eq!(CMD_SESSION_PIVOT_STATUS, 0x0153);
         assert_eq!(CMD_SESSION_OSC7501, 0x0154);
+        assert_eq!(CMD_CONFINEMENT_ACK_RECORD, 0x0155);
         assert_eq!(PIVOT_OSC7501_FALLBACK_NS, 120 * 1_000_000_000);
         assert_eq!(MAX_PIVOT_TRANSCRIPT_BYTES, 32 * 1024);
 

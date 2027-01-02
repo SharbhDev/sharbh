@@ -558,6 +558,7 @@ pub mod rpc_kind {
     pub const CMD_SESSION_PIVOT: u16 = 0x0152;
     pub const CMD_SESSION_PIVOT_STATUS: u16 = 0x0153;
     pub const CMD_SESSION_OSC7501: u16 = 0x0154;
+    pub const CMD_CONFINEMENT_ACK_RECORD: u16 = 0x0155;
 
     pub const POLICY_RANGE_START: u16 = 0x0200;
     pub const PREVIEW_PROXY_START: u16 = 0x0210;
@@ -1173,7 +1174,10 @@ mod mandrh_reservation_tests {
     fn ext_cap_grounding_v1_and_opcodes() -> Result<(), super::ProtoError> {
         let encoded = super::encode_cap_ext_v2(&[super::EXT_CAP_GROUNDING_V1])?;
         let decoded = super::decode_cap_ext_v2(&encoded)?;
-        assert_eq!(decoded, alloc::vec![alloc::string::String::from("grounding_v1")]);
+        assert_eq!(
+            decoded,
+            alloc::vec![alloc::string::String::from("grounding_v1")]
+        );
 
         let ops = [
             rpc_kind::CMD_REPLY_GROUND_CHECK,
