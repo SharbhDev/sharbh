@@ -4,6 +4,16 @@
 use serde::{Deserialize, Serialize};
 use srx_editor::{BufferRev, ByteOffset, RopeBuffer, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
+use srx_kit::hooks::EngineClock;
+
+struct SystemUiClock;
+
+impl EngineClock for SystemUiClock {
+    fn now_ns(&self) -> u64 {
+        use srx_sys::OsClock;
+        u64::try_from(srx_sys::SystemClock.now_ns()).unwrap_or(0)
+    }
+}
 use srx_policy::{
     ActionRisk, AgentMode, AutonomyMode, CedarPolicyEngine, EgressTier, LinearSecretMatcher,
     PolicyContext, PolicyEngine, PolicyRequest, PolicyVerdict, SandboxTier, ScrubStatus,
@@ -691,6 +701,17 @@ impl AgentPanelController {
         mutating: bool,
         kiosk_tv: bool,
     ) -> Result<PolicyVerdict, SurfaceError> {
+        self.authorize_tool_call_with_clock(tool_name, mutating, kiosk_tv, &SystemUiClock)
+    }
+
+    /// Evaluates whether a tool call is permitted using an injected [`EngineClock`].
+    pub fn authorize_tool_call_with_clock(
+        &self,
+        tool_name: &str,
+        mutating: bool,
+        kiosk_tv: bool,
+        clock: &dyn EngineClock,
+    ) -> Result<PolicyVerdict, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
@@ -779,10 +800,7 @@ impl AgentPanelController {
                 declassification: None,
             },
         };
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
+        let now_ns = i64::try_from(clock.now_ns()).unwrap_or(i64::MAX);
         let decision = engine
             .evaluate(&req, now_ns)
             .map_err(|e| SurfaceError::Platform(e.to_string()))?;
@@ -797,6 +815,19 @@ mod tests {
     #[test]
     fn agent_panel_forbids_unscrubbed_secrets_in_tool_or_transcript() {
         let panel = AgentPanelController::new(AgentProfileKind::Write);
+        assert_eq!(
+            panel
+                .authorize_tool_call_with_clock(
+                    "sk-live-secret-token",
+                    false,
+                    false,
+                    &srx_kit::hooks::StaticClock(1_700_000_000_000_000_000),
+                )
+                .ok(),
+            Some(PolicyVerdict::Forbid {
+                rule_id: "agent-unscrubbed-secret".to_owned(),
+            })
+        );
         assert_eq!(
             panel
                 .authorize_tool_call("sk-live-secret-token", false, false)

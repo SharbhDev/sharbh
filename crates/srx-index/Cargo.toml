@@ -14,35 +14,101 @@ path = "src/lib.rs"
 [[bin]]
 name = "srx-index"
 path = "src/main.rs"
+required-features = ["store"]
 
 [[example]]
 name = "mock_lsp_server"
 path = "examples/mock_lsp_server.rs"
+required-features = ["store"]
+
+[[test]]
+name = "bench"
+required-features = ["store"]
+
+[[test]]
+name = "cas"
+required-features = ["store"]
+
+[[test]]
+name = "ga"
+required-features = ["store"]
+
+[[test]]
+name = "grammars"
+required-features = ["grammars"]
+
+[[test]]
+name = "hardening"
+required-features = ["store"]
+
+[[test]]
+name = "index"
+required-features = ["store"]
+
+[[test]]
+name = "lsp_client"
+required-features = ["store"]
+
+[[test]]
+name = "map"
+required-features = ["store"]
+
+[[test]]
+name = "nested_gitignore"
+required-features = ["store"]
+
+[[test]]
+name = "schema_freeze"
+required-features = ["store"]
+
+[[test]]
+name = "scip_and_vault"
+required-features = ["store"]
+
+[[test]]
+name = "scip_export_diff"
+required-features = ["store"]
+
+[[test]]
+name = "scip_exports"
+required-features = ["store"]
 
 [lints]
 workspace = true
 
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
-srx-policy = { workspace = true }
-srx-editor = { workspace = true, features = ["ade"] }
-srx-sandbox = { workspace = true, default-features = false }
-srx-store = { workspace = true }
-srx-sys = { workspace = true }
-srx-index-sys = { workspace = true }
-rusqlite = { workspace = true, features = ["hooks"] }
-async-trait = { workspace = true }
+srx-policy = { workspace = true, optional = true }
+srx-editor = { workspace = true, features = ["ade"], optional = true }
+srx-sandbox = { workspace = true, default-features = false, optional = true }
+srx-store = { workspace = true, optional = true }
+srx-sys = { workspace = true, optional = true }
+srx-index-sys = { workspace = true, optional = true }
+rusqlite = { workspace = true, features = ["hooks"], optional = true }
+async-trait = { workspace = true, optional = true }
 blake3 = { workspace = true }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
-toml = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros"], optional = true }
+toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
 
 [features]
-default = ["grammars"]
-grammars = ["srx-editor/grammars"]
+default = ["store", "grammars"]
+store = [
+    "dep:rusqlite",
+    "dep:srx-store",
+    "dep:srx-index-sys",
+    "dep:srx-policy",
+    "dep:srx-sandbox",
+    "dep:srx-sys",
+    "dep:tokio",
+    "dep:async-trait",
+    "dep:srx-editor",
+    "dep:toml",
+]
+grammars = ["dep:srx-editor", "srx-editor/grammars"]

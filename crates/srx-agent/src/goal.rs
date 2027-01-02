@@ -16,7 +16,6 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current schema version for [`AgentSessionSnapshot`].
 pub const SESSION_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -334,33 +333,66 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Returns current Unix wall-clock time in nanoseconds, clamped to `i64::MAX`.
-pub(crate) fn current_unix_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-        .unwrap_or(1)
+/// Deterministic nanosecond clock injected by host runtimes (zero direct `SystemTime::now()`).
+pub(crate) trait EngineClock: Send + Sync {
+    fn now_ns(&self) -> i64;
 }
 
-/// Generates a unique `SessionId` per runner with no extra crate dependencies.
-pub(crate) fn generate_session_id() -> SessionId {
+/// Wall-clock [`EngineClock`] backed by `srx_sys::SystemClock`.
+struct SystemAgentClock;
+
+impl EngineClock for SystemAgentClock {
+    fn now_ns(&self) -> i64 {
+        use srx_sys::OsClock;
+        srx_sys::SystemClock.now_ns()
+    }
+}
+
+#[cfg(test)]
+struct FixedAgentClock(i64);
+
+#[cfg(test)]
+impl EngineClock for FixedAgentClock {
+    fn now_ns(&self) -> i64 {
+        self.0
+    }
+}
+
+/// Returns Unix wall-clock time in nanoseconds from `clock`, clamped to `>= 1`.
+pub(crate) fn current_unix_ns_with(clock: &dyn EngineClock) -> i64 {
+    let ns = clock.now_ns();
+    if ns <= 0 { 1 } else { ns }
+}
+
+/// Returns current Unix wall-clock time in nanoseconds via `SystemAgentClock`.
+pub(crate) fn current_unix_ns() -> i64 {
+    current_unix_ns_with(&SystemAgentClock)
+}
+
+/// Generates a unique `SessionId` per runner with an injected [`EngineClock`].
+pub(crate) fn generate_session_id_with_clock(clock: &dyn EngineClock) -> SessionId {
     static SID_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let now_ns = current_unix_ns_with(clock);
     let rs = RandomState::new();
     let mut h = rs.build_hasher();
     h.write_u64(seq);
     h.write_u32(std::process::id());
-    h.write_i64(current_unix_ns());
+    h.write_i64(now_ns);
     let rand_word = h.finish();
     let seed = format!(
-        "srx-session:{rand_word:016x}:{}:{seq}:{}",
-        std::process::id(),
-        current_unix_ns()
+        "srx-session:{rand_word:016x}:{}:{seq}:{now_ns}",
+        std::process::id()
     );
     let digest = crate::sha256_blob(seed.as_bytes()).0.0;
     let mut id = [0u8; 16];
     id.copy_from_slice(&digest[..16]);
     SessionId(id)
+}
+
+/// Generates a unique `SessionId` per runner with no extra crate dependencies.
+pub(crate) fn generate_session_id() -> SessionId {
+    generate_session_id_with_clock(&SystemAgentClock)
 }
 
 /// Recursively redacts all string keys and values inside a JSON value (`K-INV-12`).
@@ -531,6 +563,16 @@ pub(crate) fn compute_snapshot_digest(
 #[cfg(test)]
 mod batch_ag_tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn engine_clock_drives_current_unix_ns_and_session_id() {
+        assert_eq!(current_unix_ns_with(&FixedAgentClock(999_000)), 999_000);
+        assert_eq!(current_unix_ns_with(&FixedAgentClock(0)), 1);
+        let s1 = generate_session_id_with_clock(&FixedAgentClock(123_456));
+        let s2 = generate_session_id_with_clock(&FixedAgentClock(123_456));
+        assert_ne!(s1, s2);
+    }
 
     #[test]
     fn atomic_write_file_sets_0600_leaves_no_tmp_and_rejects_symlinks() {

@@ -1,5 +1,6 @@
 //! Core `srx-index` types, `SearchIndex`, `LspPool`, and `CodeGraph` contracts (`specs/agent.md`).
 
+#[cfg(feature = "store")]
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use srx_proto::{ContentDigest, Oid, TrustRank};
@@ -161,6 +162,7 @@ pub struct TranscriptImportRecord {
 }
 
 /// Hybrid FTS5 and vector index fused via `RRF k=60`.
+#[cfg(feature = "store")]
 #[async_trait]
 pub trait SearchIndex: Send + Sync + 'static {
     async fn index_blob(
@@ -195,6 +197,7 @@ pub trait SearchIndex: Send + Sync + 'static {
 }
 
 /// Lossless content-addressed byte-span store (`P-10`, `V-AGT-02`, `specs/agent.md`).
+#[cfg(feature = "store")]
 #[async_trait]
 pub trait CasSpanStore: Send + Sync + 'static {
     async fn put_cas_blob(&self, bytes: &[u8]) -> Result<ContentDigest, IndexError>;
@@ -210,6 +213,7 @@ pub trait CasSpanStore: Send + Sync + 'static {
 }
 
 /// LRU manager for per-worktree language server processes.
+#[cfg(feature = "store")]
 #[async_trait]
 pub trait LspPool: Send + Sync + 'static {
     async fn touch(&self, language: &str, worktree_id: &str) -> Result<(), IndexError>;
