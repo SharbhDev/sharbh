@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1256 (7 manual source-level audits + 1249 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 67 | `Interop`: 777 | `Disqualified`: 135
+* **Total Tool Dossiers:** 1264 (7 manual source-level audits + 1257 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 281 | `Foundation`: 67 | `Interop`: 777 | `Disqualified`: 139
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 668 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1467,3 +1467,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | cargo-packager | [cargo-packager](./cargo-packager/README.md) | Open-source, **Apache-2.0** and **MIT** *(8-format cross-OS bundler; SECURITY.md, deny.toml, #563 NSIS bug)* | **Interop** |
 | wkg | [wkg](./wkg/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception** *(Bytecode Alliance Wasm pkg manager; pins vulnerable oci-client 0.17)* | **Interop** |
 | safer-ffi | [safer-ffi](./safer-ffi/README.md) | Open-source, **MIT** *(Safe-facade Rust FFI framework; open #279 Miri UB in Bytes::shrink_to)* | **Interop** |
+| servo | [servo](./servo/README.md) | Weak copyleft, **`MPL-2.0`** *(Rust edition 2024 web engine -> apps/netrh; 5 HIGH 2026-11-04 GHSAs, excluded license)* | **Disqualified** |
+| ladybird | [ladybird](./ladybird/README.md) | Open-source, **BSD-2-Clause** *(Rust and C++ browser -> apps/netrh; 2026.53.2 alpha, 62 GHSAs)* | **Supersede** |
+| tmux | [tmux](./tmux/README.md) | Open-source, **ISC** *(C terminal multiplexer -> apps/shankh; 3.8b, server-acl.c, fuzz/, #6136)* | **Supersede** |
+| iterm2 | [iterm2](./iterm2/README.md) | Strong copyleft, **`GPL-2.0`** *(macOS Swift/Obj-C terminal -> apps/shankh; iTermAI, iTermBrowserPlugin, excluded license)* | **Disqualified** |
+| chatbox | [chatbox](./chatbox/README.md) | Strong copyleft, **`GPL-3.0`** *(TypeScript/Electron AI chat -> apps/sutrh; v1.25.3, #4273, #4270, excluded license)* | **Disqualified** |
+| mods | [mods](./mods/README.md) | Open-source, **MIT** *(Archived 2026-03-09 Go pipe AI chat CLI -> apps/sutrh; superseded by crush run)* | **Disqualified** |
+| kakoune | [kakoune](./kakoune/README.md) | Open-source, **Unlicense** *(C++ selection-first modal editor -> apps/granth; v2026.05.21, CVE-2026-48120 RCE)* | **Supersede** |
+| micro | [micro](./micro/README.md) | Open-source, **MIT** *(Go 1.19 terminal editor -> apps/granth; v2.0.15, formerly zyedidia/micro)* | **Supersede** |

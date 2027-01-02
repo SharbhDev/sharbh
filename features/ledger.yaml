@@ -2460,6 +2460,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: chatbox
+    name: chatbox
+    track: Core 4 Apps — Chat Client (apps/sutrh)
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-3.0 (LICENSE)"
+    dossier_path: dossiers/chatbox/README.md
+    local_checkout: null
+    upstream_repo: chatboxai/chatbox
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: checkov
     name: Checkov
     track: "Section 6. Security, Vulnerability & Code-Review Agentic Harnesses"
@@ -6660,6 +6672,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: iterm2
+    name: iterm2
+    track: Core 4 Apps — Terminal Emulator (apps/shankh)
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-2.0 (LICENSE)"
+    dossier_path: dossiers/iterm2/README.md
+    local_checkout: null
+    upstream_repo: gnachman/iTerm2
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: jac
     name: Jac (jaseci-labs/jac)
     track: Section 8D. AI-Specific & LLM-Native Programming Languages
@@ -7029,6 +7053,18 @@ sources:
     local_checkout: null
     upstream_repo: kaito-project/kaito
     poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: kakoune
+    name: kakoune
+    track: Core 4 Apps — Code Editor (apps/granth)
+    verdict: Supersede
+    license: "Open-source permissive, Unlicense (UNLICENSE)"
+    dossier_path: dossiers/kakoune/README.md
+    local_checkout: null
+    upstream_repo: mawww/kakoune
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -8028,6 +8064,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: ladybird
+    name: ladybird
+    track: Core 4 Apps — Browser Engine (apps/netrh)
+    verdict: Supersede
+    license: "Open-source permissive, BSD-2-Clause (LICENSE)"
+    dossier_path: dossiers/ladybird/README.md
+    local_checkout: null
+    upstream_repo: LadybirdBrowser/ladybird
+    poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: lancedb
     name: LanceDB
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -9012,6 +9060,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: micro
+    name: micro
+    track: Core 4 Apps — Code Editor (apps/granth)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE, LICENSE-THIRD-PARTY)"
+    dossier_path: dossiers/micro/README.md
+    local_checkout: null
+    upstream_repo: micro-editor/micro
+    poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: microk8s
     name: MicroK8s
     track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
@@ -9228,6 +9288,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: 2026-12-20
+  - slug: mods
+    name: mods
+    track: Core 4 Apps — Chat CLI (apps/sutrh)
+    verdict: Disqualified
+    license: "Open-source permissive, MIT (LICENSE, archived 2026-03-09)"
+    dossier_path: dossiers/mods/README.md
+    local_checkout: null
+    upstream_repo: charmbracelet/mods
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: moltis
     name: Moltis
     track: Section 2. Multi-Agent Orchestrators & Worktree Control Planes
@@ -12456,6 +12528,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: servo
+    name: servo
+    track: Core 4 Apps — Browser Engine (apps/netrh)
+    verdict: Disqualified
+    license: "Weak copyleft, MPL-2.0 (LICENSE)"
+    dossier_path: dossiers/servo/README.md
+    local_checkout: null
+    upstream_repo: servo/servo
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: sglang
     name: SGLang
     track: Section 8A. Local LLM Inference Engines
@@ -13641,6 +13725,18 @@ sources:
     local_checkout: null
     upstream_repo: tinkerbell/tinkerbell
     poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: tmux
+    name: tmux
+    track: Core 4 Apps — Terminal Multiplexer (apps/shankh)
+    verdict: Supersede
+    license: "Open-source permissive, ISC (COPYING)"
+    dossier_path: dossiers/tmux/README.md
+    local_checkout: null
+    upstream_repo: tmux/tmux
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -73973,6 +74069,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: af8b71478edb6ad4
+  - id: FEAT-CHATBOX-001
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "GPL-3.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L43
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dd3456d689ebe14c
+  - id: FEAT-CHATBOX-002
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Electron plus Vite shell
+    summary: "electron-builder.yml, electron.vite.config.ts, and vite.config.web.ts package desktop and web bundles from TypeScript."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L44
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 52666e5a91920364
+  - id: FEAT-CHATBOX-003
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Monorepo packages
+    summary: "Workspace splits logic into @chatbox/core, @chatbox/react, and @chatbox/i18n under packages/."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L45
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cc776453a86adcea
+  - id: FEAT-CHATBOX-004
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Node and package pins
+    summary: "package.json declares xyz.chatboxapp.ce, Node >=22.13.0 <23.0.0, and pnpm >=10.17.0."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L46
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 695b91efa6d9eb6d
+  - id: FEAT-CHATBOX-005
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: Local sandbox manager
+    summary: Tests cover src/main/sandbox/manager.windows.test.ts and src/main/skills/user-exec-runner.windows.test.ts.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L47
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 689f84b78de90601
+  - id: FEAT-CHATBOX-006
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Session RAG evaluation
+    summary: Scripts expose eval:session-rag and eval:session-rag:chatbox for retrieval testing.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L48
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4d3b062f928c2cee
+  - id: FEAT-CHATBOX-007
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Team sharing directory
+    summary: Root includes team-sharing/ alongside features/ and tasks/.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L49
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 95f7edc87da32650
+  - id: FEAT-CHATBOX-008
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Lint and test stack
+    summary: "Root uses biome.json, vitest.config.ts, and check:shared-boundaries guards."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L50
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9249afdefb2608aa
+  - id: FEAT-CHATBOX-009
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Legacy conversation edit bug (#4273)
+    summary: Open issue (2027-01-02) reports older conversations fail edit and regenerate actions while continuation works.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L51
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cc4b60f033105256
+  - id: FEAT-CHATBOX-010
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: iOS remote MCP drop bug (#4270)
+    summary: Open issue (2027-01-01) reports remote MCP stays unusable after disconnect until MCP Settings re-opens.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L52
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3c30d03d8b28424b
+  - id: FEAT-CHATBOX-011
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "Beyond GPL-3.0, shipping Electron and Node 22 violates Sharbh's low-RSS pure-Rust goal; apps/sutrh (srx-kit) provides the clean chat_dag engine."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L53
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3bbd95558a8714a2
+  - id: FEAT-CHATBOX-012
+    kind: feature
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "High adoption (42,931 stars), frequent releases (v1.25.3), clean @chatbox/core / @chatb..."
+    summary: "High adoption (42,931 stars), frequent releases (v1.25.3), clean @chatbox/core / @chatbox/react split, eval:session-rag, and multi-provider desktop/web reach."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L210
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ad08b170da1b544e
   - id: FEAT-CHECKOV-001
     kind: feature
     source_slug: checkov
@@ -175053,6 +175389,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 31482b6b06e42012
+  - id: FEAT-ITERM2-001
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: License exclusion gate
+    summary: "GPL-2.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L43
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a105f9c29d83d78c
+  - id: FEAT-ITERM2-002
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: macOS-native stack
+    summary: "Built in Swift and Objective-C for AppKit, trading cross-platform reach for macOS depth."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L44
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 081ea98772e494ee
+  - id: FEAT-ITERM2-003
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Integrated AI subsystem
+    summary: iTermAI embeds AI assistant features directly inside the terminal repository.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L45
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 04bbf2451265ee80
+  - id: FEAT-ITERM2-004
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Embedded browser plugin
+    summary: iTermBrowserPlugin and WebExtensionsFramework pull web rendering and extension APIs into the terminal shell.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L46
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cbb70faf61b2e3f3
+  - id: FEAT-ITERM2-005
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Agent hook integration
+    summary: Repository contains ClaudeCodeHookEvent.swift and claude-code-integration-research.md for coding-agent lifecycle events.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L47
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 838d4813c131ac90
+  - id: FEAT-ITERM2-006
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: Worker sandboxing
+    summary: iTerm2SandboxedWorker and deps.sb isolate selected helper dependencies under macOS sandbox profiles.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L48
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3dfb4d12111a8385
+  - id: FEAT-ITERM2-007
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Scriptable CLI
+    summary: it2cli exposes terminal session control from command-line automation scripts.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L49
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eb1787a80a325d1f
+  - id: FEAT-ITERM2-008
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Markdown rendering component
+    summary: SwiftyMarkdown renders formatted Markdown text inside terminal-hosted views.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L50
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6e6a4d9792006914
+  - id: FEAT-ITERM2-009
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Version line
+    summary: version.txt tracks 3.7.%(extra)s with continuous nightly tags (v20270101-nightly).
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L51
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: de6e2a64f37525e8
+  - id: FEAT-ITERM2-010
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Tracker split
+    summary: "GitHub hosts 18,417 stars and mirror issues (118 open), while primary triage stays on GitLab."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L52
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c5f8fc1a486292b6
+  - id: FEAT-ITERM2-011
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Why Sharbh disqualifies it
+    summary: "Beyond GPL-2.0, embedding browser, AI, and Markdown layers directly inside a single macOS GUI violates Sharbh's headless Layer 0 modularity (ADR-0056)."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L53
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 736753363b857c62
+  - id: FEAT-ITERM2-012
+    kind: feature
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: "Mature macOS terminal (18,417 stars, 3.7.%(extra)s line) with it2cli, deps.sb, iTerm2Sa..."
+    summary: "Mature macOS terminal (18,417 stars, 3.7.%(extra)s line) with it2cli, deps.sb, iTerm2SandboxedWorker, iTermAI, and ClaudeCodeHookEvent.swift."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L207
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6d5816413ef36a55
   - id: FEAT-JAC-001
     kind: feature
     source_slug: jac
@@ -183453,6 +184029,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: ee008a26dd248e76
+  - id: FEAT-KAKOUNE-001
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Selection-first grammar
+    summary: Reverses Vim verb-object order into object-then-verb so selections stay visible before edits mutate buffers.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 679d6dc556d717ec
+  - id: FEAT-KAKOUNE-002
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Native multiple selections
+    summary: Every editing command applies uniformly across one or many active selections without plugins.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: add2a52454e28c1b
+  - id: FEAT-KAKOUNE-003
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Client-server architecture
+    summary: One daemon process hosts buffers and windows while thin terminal clients attach over local sockets.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e0721fd6750b31f2
+  - id: FEAT-KAKOUNE-004
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Unix-shell extensibility
+    summary: "Instead of embedding a VM, rc/ scripts invoke external POSIX tools and helper programs in libexec/."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 72cfcd61541917ce
+  - id: FEAT-KAKOUNE-005
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Permissive public-domain license
+    summary: UNLICENSE allows clean study of modal selection concepts with zero copyleft constraints.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 566ff47cbb0d8424
+  - id: FEAT-KAKOUNE-006
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Autorestore RCE (CVE-2026-48120)
+    summary: "GHSA-h99r-h8cp-vwcq (HIGH, 2026-05-21) documents critical RCE via autorestore backup filename injection before 2026.05.21."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 20b602eac52502db
+  - id: FEAT-KAKOUNE-007
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Build and migration aids
+    summary: "Root provides Makefile, VIMTOKAK transition guide, colors/, gdb/ helpers, and test/ fixtures."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 526e810cefe82af7
+  - id: FEAT-KAKOUNE-008
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Extended keyboard request (#5598)
+    summary: Open issue (2026-12-11) requests Super and Meta modifier support in extended keyboard protocols.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f0dc7e10a79f67e1
+  - id: FEAT-KAKOUNE-009
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Non-ASCII title request (#5581)
+    summary: Open issue (2026-11-20) asks to allow non-ASCII characters inside the terminal title.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2182007aaea65b17
+  - id: FEAT-KAKOUNE-010
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Governance policy debate (#5584)
+    summary: Open issue (2026-11-23) requests an explicit AI/LLM contribution policy.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 14b08808449babf6
+  - id: FEAT-KAKOUNE-011
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Why Sharbh supersedes it
+    summary: Shell-out rc/ extensibility risks filename/command injection (CVE-2026-48120) and stays C++ terminal-only; apps/granth (srx-editor) delivers a pure-Rust rope engine across all s...
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1c0b401c3988cd2d
+  - id: FEAT-KAKOUNE-012
+    kind: feature
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Clean Unlicense selection-first modal model (11,201 stars), native multi-cursor editing..."
+    summary: "Clean Unlicense selection-first modal model (11,201 stars), native multi-cursor editing, client-server sockets, and fast 2026.05.21 security response for CVE-2026-48120."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L211
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ad2a3dc7ab46d788
   - id: FEAT-KAKU-001
     kind: feature
     source_slug: kaku
@@ -204273,6 +205089,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 1ca3489e619d8dd6
+  - id: FEAT-LADYBIRD-001
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Hybrid Rust and C++ architecture
+    summary: GitHub reports Rust as primary language alongside CMakeLists.txt and legacy C++ subsystems.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cba5355701601097
+  - id: FEAT-LADYBIRD-002
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Rust core libraries in workspace
+    summary: "Cargo.toml integrates AK/Rust, LibGC/Rust, LibIPC/Rust, and LibCrypto/Rust crates."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ba75684e39bb4e44
+  - id: FEAT-LADYBIRD-003
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Rust networking stack
+    summary: "Dedicated crates implement LibDNS/Rust, LibHTTP/Rust, and LibDevTools/Rust inside the workspace."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 65af362d2befd86c
+  - id: FEAT-LADYBIRD-004
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Rust JavaScript and rendering crates
+    summary: "Workspace includes LibJS/JIT/Rust, LibJS/Parser/Rust, LibCompositing/Rust, and LibWeb."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: efbeee0b39b7fe28
+  - id: FEAT-LADYBIRD-005
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Multi-process service split
+    summary: Root Services/ separates networked processes from renderer logic and UI/ host windows.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8a38b3ab81b59e0f
+  - id: FEAT-LADYBIRD-006
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Permissive license baseline
+    summary: BSD-2-Clause allows clean study of public design docs and advisory patterns without copyleft.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e04edb83ce8bdeb7
+  - id: FEAT-LADYBIRD-007
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: IPC origin confusion advisories
+    summary: "GHSA-xqmg-2vfm-qfxr exposes cross-origin BlobURLStore IPC, and GHSA-98qq-mvmh-f56c enables renderer origin spoofing."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 36217343f9435623
+  - id: FEAT-LADYBIRD-008
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: WebUI privilege jump (GHSA-799w-3xrx-xg9p)
+    summary: "Script navigation reaches about:settings, exposing a live internal WebUI channel."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fa0f2b22af2c3793
+  - id: FEAT-LADYBIRD-009
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Memory corruption advisories
+    summary: "GHSA-m3w3-3cc2-6gg5 reports a LibJS JIT typed-array UAF, GHSA-6x2w-743m-36xr hits Qt UI UAF, and GHSA-w6fq-2gf9-jp37 corrupts LibWeb SMIL animations."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 01029b6d5fb5a777
+  - id: FEAT-LADYBIRD-010
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: TLS and DoS advisories
+    summary: "GHSA-8q37-89x9-7q2v reports HTTPS proxy certificates as site certificates, and GHSA-rjx3-x487-9928 triggers compositor CPU DoS."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d9f42d4df117be51
+  - id: FEAT-LADYBIRD-011
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Open UI and DOM defects
+    summary: "Issues track Qt extension popup corner clipping (#21823), template-cloned button form bugs (#21822), Windows Jump Lists (#21820), and floating URL bar options (#21817)."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6de2d6ca1d9544d5
+  - id: FEAT-LADYBIRD-012
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Why Sharbh supersedes it
+    summary: "Consumer browser scope drives 62 GHSAs and 1,008 open issues; Sharbh builds focused apps/netrh (srx-webview) for isolated agent browsing."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L54
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5b963087c420397e
+  - id: FEAT-LADYBIRD-013
+    kind: feature
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: "Massive developer reach (73,875 stars), permissive BSD-2-Clause license, transparent SE..."
+    summary: "Massive developer reach (73,875 stars), permissive BSD-2-Clause license, transparent SECURITY.md disclosure (62 GHSAs), and rapid Rust migration (LibIPC/Rust, LibHTTP/Rust, LibJ..."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L212
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ff254b3b43dd13b2
   - id: FEAT-LANCEDB-001
     kind: feature
     source_slug: lancedb
@@ -228273,6 +229349,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 4f0c2f56ff95c9c5
+  - id: FEAT-MICRO-001
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Familiar non-modal ergonomics
+    summary: "Targets users expecting Ctrl+S, Ctrl+C, Ctrl+V, mouse selection, and drag support inside terminals."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 00d13a2619c9ae1c
+  - id: FEAT-MICRO-002
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Custom terminal abstraction
+    summary: Forks micro-editor/tcell/v2 (v2.0.13) and micro-editor/terminal with creack/pty for embedded terminal panes.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fff82f2f5fa4ed74
+  - id: FEAT-MICRO-003
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Lua plugin runtime
+    summary: Embeds yuin/gopher-lua (v1.1.1) and layeh.com/gopher-luar (v1.0.11) for runtime extensions.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9f7a1bbc7bb6a376
+  - id: FEAT-MICRO-004
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: JSON5 configuration parser
+    summary: Uses forked micro-editor/json5 (v1.0.1-micro) to accept comments and trailing commas in settings.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0cee44fba2e0d8d1
+  - id: FEAT-MICRO-005
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Clipboard abstraction
+    summary: Uses zyedidia/clipper (v0.1.1) for cross-OS system clipboard integration.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4fac96be572a8bcf
+  - id: FEAT-MICRO-006
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Diff and glob helpers
+    summary: "go.mod wires sergi/go-diff (v1.1.0), zyedidia/glob, blang/semver, and dustin/go-humanize."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b0d2d5cc19ec14ec
+  - id: FEAT-MICRO-007
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Older Go toolchain floor
+    summary: go.mod still targets go 1.19 alongside golang.org/x/sys v0.30.0 and golang.org/x/term v0.29.0.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f698b7efce4770d6
+  - id: FEAT-MICRO-008
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Multi-cursor paste gap (#4345)
+    summary: Open issue (2026-12-16) reports multi-cursor paste friction with Ctrl+Shift+V.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 15a439c2cbf7d4f9
+  - id: FEAT-MICRO-009
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Windows spellcheck CRLF bug (#4342)
+    summary: Open issue (2026-12-13) breaks spellchecking past line 1 on Windows CRLF output from Aspell.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 804cd2a9d4204b6a
+  - id: FEAT-MICRO-010
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Rectangle selection gap (#4337)
+    summary: Open issue (2026-12-09) requests rectangle (block) selection support.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9015582a0c77b409
+  - id: FEAT-MICRO-011
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Why Sharbh supersedes it
+    summary: "micro ships a Go 1.19 terminal-only editor with Lua plugins and no wasm32, rope, or ADE integration; apps/granth (srx-editor) delivers headless pure-Rust editing across all six ..."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bf715d075e70da21
+  - id: FEAT-MICRO-012
+    kind: feature
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: "Approachable MIT single-binary editor (30,181 stars, 0 GitHub GHSAs) combining familiar..."
+    summary: "Approachable MIT single-binary editor (30,181 stars, 0 GitHub GHSAs) combining familiar desktop shortcuts, mouse support, json5 settings, and gopher-lua plugins."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L210
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cede4c74e7e4864d
   - id: FEAT-MICROK8S-001
     kind: feature
     source_slug: microk8s
@@ -233933,6 +235249,246 @@ items:
     approved_at: 2026-12-20
     decision_note: Approved Foundation capability reused behind a first-party Sharbh trait.
     fingerprint: 280d65f1917a6547
+  - id: FEAT-MODS-001
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Archive exclusion gate
+    summary: "Charmbracelet archived mods on 2026-03-09 in favor of crush run, which triggers Disqualified under AGENTS.md."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L43
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c0842c5c9c2afb5f
+  - id: FEAT-MODS-002
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Pipe-first CLI design
+    summary: "main.go, flag.go, and load.go read stdin pipes, files, and CLI prompts cleanly using cobra and pflag."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L44
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bdcfc2af1717fd04
+  - id: FEAT-MODS-003
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Local SQLite history
+    summary: db.go and sha.go persist conversations via pure-Go modernc.org/sqlite and jmoiron/sqlx.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L45
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 46e0d925f7a66863
+  - id: FEAT-MODS-004
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Streaming Markdown output
+    summary: "stream.go, styles.go, term.go, and anim.go render live responses with bubbletea, glamour, huh, and lipgloss."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L46
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8dccf5e32f208170
+  - id: FEAT-MODS-005
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Model Context Protocol client
+    summary: mcp.go integrates mark3labs/mcp-go (v0.45.0) to invoke external MCP tools.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L47
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5794073b955dbb13
+  - id: FEAT-MODS-006
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Multi-provider Go SDKs
+    summary: "go.mod wires openai-go, anthropic-sdk-go, ollama, and cohere-go alongside aws-sdk-go-v2 and azcore indirect deps."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L48
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3115abb2a42e7f87
+  - id: FEAT-MODS-007
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: YAML config schema
+    summary: "config.go and config_template.yml drive provider keys, model aliases, and roles via adrg/xdg and yaml.v3."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L49
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f39985874e7c8980
+  - id: FEAT-MODS-008
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Message data model
+    summary: messages.go manages turn history sent across providers during continued conversations.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L50
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2d95bf5b5e16ea22
+  - id: FEAT-MODS-009
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Unpatched Google Provider crash (#662)
+    summary: Open issue (2026-01-23) reports a runtime crash with the Google provider.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L51
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 658aaafa2d3d41b5
+  - id: FEAT-MODS-010
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Unshipped clipboard flag (#659)
+    summary: Open feature request (2026-01-13) seeks a flag to attach clipboard contents.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L52
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ee5f9feff88c193c
+  - id: FEAT-MODS-011
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: Archived upstream receives zero security patches for go.mod dependencies (v1.8.1 stalled since 2025-07-10); apps/sutrh (srx-kit) replaces pipe-chat workflows actively.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L53
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: beca1fb05309fbd6
+  - id: FEAT-MODS-012
+    kind: feature
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Clean MIT pipe-first design (4,518 stars), local modernc.org/sqlite storage (db.go), gl..."
+    summary: "Clean MIT pipe-first design (4,518 stars), local modernc.org/sqlite storage (db.go), glamour Markdown streaming (stream.go), and mark3labs/mcp-go support."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L210
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eeb1e75bbf850747
   - id: FEAT-MOLTIS-001
     kind: feature
     source_slug: moltis
@@ -313673,6 +315229,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: baaa3cd1cc228816
+  - id: FEAT-SERVO-001
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: License exclusion gate
+    summary: "MPL-2.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f9ff4736fbeea7f2
+  - id: FEAT-SERVO-002
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Modern Rust workspace
+    summary: "Root Cargo.toml declares edition = \"2024\" and workspace version = \"0.10.0\" on servo/servo."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 12170d67556ab2ee
+  - id: FEAT-SERVO-003
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Embedder C ABI surface
+    summary: ffi/capi exposes a C embedding layer for external host shells outside Rust.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dff685cdc97b98bc
+  - id: FEAT-SERVO-004
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Reference desktop shell
+    summary: "ports/servoshell drives window creation, input routing, and rendering frames for end users."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c1595762a61af173
+  - id: FEAT-SERVO-005
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Componentized web crates
+    summary: "Repository separates components/svg, components/xpath, and components/vedro across modular crates."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4a72ca0f3483cd75
+  - id: FEAT-SERVO-006
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Build orchestrator
+    summary: "./mach coordinates desktop builds, Android builds, packaging, and test suites across targets."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9fe0aebf8a54f490
+  - id: FEAT-SERVO-007
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Dependency policy files
+    summary: Root tracks third-party compliance using deny.toml and about.toml alongside SECURITY.md.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 667eb5453448e12e
+  - id: FEAT-SERVO-008
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: Iframe sandbox bypass (GHSA-g642-f7qj-wgxp)
+    summary: High advisory reports navigator.servo preference API exposure inside about:srcdoc iframes.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d7cf756c3a6280b9
+  - id: FEAT-SERVO-009
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: Refresh navigation bypasses
+    summary: "GHSA-mg7q-9x8x-p5p8 (CVE-2026-61715) and GHSA-pxh3-4qqv-58mg (CVE-2026-61713) bypass sandboxes via meta refresh and javascript: URIs."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3d7af49403624bf1
+  - id: FEAT-SERVO-010
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Native memory safety defects
+    summary: "GHSA-vvch-3239-m2r8 triggers mozjs_sys ASan SEGV, and GHSA-cf7w-84p6-grm7 exposes a Cell<isize>::get heap UAF."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 49468eb43e9d40f2
+  - id: FEAT-SERVO-011
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Multiprocess worker crash (#51258)
+    summary: Service workers crash in multiprocess mode when unregistering the memory reporter.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57c2b98a1fa04052
+  - id: FEAT-SERVO-012
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Realm and parser debt
+    summary: Open issues track active-realm microtask leaks (#51254) and ParserContext storing Trusted values (#51251).
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L54
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8baaff73afe676ee
+  - id: FEAT-SERVO-013
+    kind: feature
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "Modular Rust edition = \"2024\" web engine (39,352 stars) with v0.6.0 LTS, v0.9.0 monthly..."
+    summary: "Modular Rust edition = \"2024\" web engine (39,352 stars) with v0.6.0 LTS, v0.9.0 monthly cadence, ffi/capi, and deny.toml hygiene."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L215
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 65c90132cd2726b0
   - id: FEAT-SGLANG-001
     kind: feature
     source_slug: sglang
@@ -341193,6 +343009,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 794f7e1afeb014b8
+  - id: FEAT-TMUX-001
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Client-server multiplexer
+    summary: "Persistent tmux server owns PTYs, screen grids, and session trees across detached SSH clients."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L43
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 543265de08e4c3f0
+  - id: FEAT-TMUX-002
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Graphics protocol handlers
+    summary: Root files image-kitty.c and image-sixel.c decode and relay Kitty and Sixel terminal images.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L44
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3f20d0316caa4f5f
+  - id: FEAT-TMUX-003
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: OSC 8 hyperlinks
+    summary: hyperlinks.c tracks hyperlink identifiers and URLs inside cell metadata across panes.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L45
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 04f8b85d8f0a4c59
+  - id: FEAT-TMUX-004
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Server access control
+    summary: server-acl.c manages multi-user socket access permissions for shared sessions.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L46
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57c896a836d3aa0b
+  - id: FEAT-TMUX-005
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Control mode protocol
+    summary: control.c and control-notify.c expose a line-oriented command and notification stream for GUI wrappers.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L47
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: df4487a9fed7fcfd
+  - id: FEAT-TMUX-006
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Structured JSON payloads
+    summary: json.c and events-payload.c emit structured JSON event payloads on modern 3.8x / 3.9-rc branches.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L48
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8395294a4f6c6539
+  - id: FEAT-TMUX-007
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Fuzzing infrastructure
+    summary: Root fuzz/ tests escape-sequence and input parsing paths against memory errors.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L49
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c1691ab307fe4ea5
+  - id: FEAT-TMUX-008
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Synchronized update loss (#6136)
+    summary: Open bug (2027-01-02) reports CSI ?2026l closing marker gets lost when buffered output is discarded.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L50
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7214d7094cd0f43b
+  - id: FEAT-TMUX-009
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: macOS width bug (#6135)
+    summary: "Open bug (2027-01-02) reports #{C/r:} handling error for U+00A0 on macOS."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L51
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6012675b6c0fb643
+  - id: FEAT-TMUX-010
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: C memory-safety baseline
+    summary: Core server executes in C with manual buffer management despite SECURITY.md and fuzz/ coverage.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L52
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5c4de50f5df536f6
+  - id: FEAT-TMUX-011
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Why Sharbh supersedes it
+    summary: Sharbh ships a pure-Rust headless VT and multiplexer engine in apps/shankh (srx-pty::vt_core) with ReconnectSecret auth and unconditional escape sanitization.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L53
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2a36f70106949d15
+  - id: FEAT-TMUX-012
+    kind: feature
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Lean, ubiquitous ISC multiplexer (51,200 stars, 45 open issues, 0 GitHub GHSAs) adding ..."
+    summary: "Lean, ubiquitous ISC multiplexer (51,200 stars, 45 open issues, 0 GitHub GHSAs) adding Kitty, Sixel, OSC 8, server-acl.c, and JSON event payloads in 3.8b / 3.9-rc."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L210
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 678da9946aa1f2c5
   - id: FEAT-TMUX-MUX-001
     kind: feature
     source_slug: tmux-mux
@@ -407433,6 +409489,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: a1933fbf1692e1de
+  - id: PAIN-CHATBOX-001
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Electron footprint
+    summary: Bundling Chromium plus Node 22 inflates memory consumption compared with pure-Rust srx-kit.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L114
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2c4677cee70590fe
+  - id: PAIN-CHATBOX-002
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft license
+    summary: GPL-3.0 bars clean incorporation into Apache-2.0 Sharbh core crates.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L115
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 32cd5bd2bff1a960
+  - id: PAIN-CHATBOX-003
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Cross-target drift
+    summary: "Maintaining Electron desktop, web (vite.config.web.ts), and mobile workers creates platform-specific bugs (#4270)."
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L116
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 38c5b0331ee017dd
+  - id: PAIN-CHATBOX-004
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: State migration fragility
+    summary: Editing older threads fails (#4273) when schema evolution outpaces history mutation logic.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L117
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 00ba103f99e0c3db
+  - id: PAIN-CHATBOX-005
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GPL-3.0 copyleft and Electron plus Node 22 memory overhead.
+    summary: GPL-3.0 copyleft and Electron plus Node 22 memory overhead.
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L220
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 19af92372255c7f5
+  - id: PAIN-CHATBOX-006
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Broken edit/regenerate transitions on older conversations (#4273).
+    summary: Broken edit/regenerate transitions on older conversations (#4273).
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L221
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 06505e6d39f1cee1
+  - id: PAIN-CHATBOX-007
+    kind: pain-point
+    source_slug: chatbox
+    source_name: chatbox
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Manual recovery required when remote MCP connections drop (#4270).
+    summary: Manual recovery required when remote MCP connections drop (#4270).
+    origin: dossier
+    origin_ref: dossiers/chatbox/README.md#L222
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: da45f1311a6e628c
   - id: PAIN-CHECKOV-001
     kind: pain-point
     source_slug: checkov
@@ -462033,6 +464229,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 978b71281633abac
+  - id: PAIN-ITERM2-001
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: macOS-only lock-in
+    summary: "Swift and Objective-C prevent sharing the terminal core across Linux, Windows, or wasm32 web surfaces."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L111
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 896b4bc0c456faca
+  - id: PAIN-ITERM2-002
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Monolithic feature creep
+    summary: "Bundling browser plugins, WebExtensions, Markdown, and AI hooks inside the GUI expands complexity and RSS."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L112
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4d554a8882bc27fa
+  - id: PAIN-ITERM2-003
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Copyleft license
+    summary: "GPL-2.0 blocks clean reuse inside Sharbh's Apache-2.0 workspace."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L113
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0e35165fe2a38a3a
+  - id: PAIN-ITERM2-004
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Split tracker visibility
+    summary: GitHub mirror (118 open) does not reflect the full GitLab issue volume.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L114
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1cf0ae24cbc36889
+  - id: PAIN-ITERM2-005
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: GPL-2.0 copyleft and macOS-only Swift/Objective-C lock-in.
+    summary: GPL-2.0 copyleft and macOS-only Swift/Objective-C lock-in.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L217
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bc0adaf0881d5b85
+  - id: PAIN-ITERM2-006
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: "Bundling iTermBrowserPlugin, WebExtensionsFramework, and iTermAI inside one GUI shell."
+    summary: "Bundling iTermBrowserPlugin, WebExtensionsFramework, and iTermAI inside one GUI shell."
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L218
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eec06550f147c14d
+  - id: PAIN-ITERM2-007
+    kind: pain-point
+    source_slug: iterm2
+    source_name: iterm2
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Split issue tracking across GitHub mirrors (118 open) and external GitLab queues.
+    summary: Split issue tracking across GitHub mirrors (118 open) and external GitLab queues.
+    origin: dossier
+    origin_ref: dossiers/iterm2/README.md#L219
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5232c795ddeb4f32
   - id: PAIN-JAC-001
     kind: pain-point
     source_slug: jac
@@ -466473,6 +468809,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 18fe820e67a67661
+  - id: PAIN-KAKOUNE-001
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Shell-out fragility
+    summary: "Delegating plugin logic to %sh{...} shell scripts trades embedded VM weight for injection risk (CVE-2026-48120)."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bd3e4a7e75d7332b
+  - id: PAIN-KAKOUNE-002
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: C++ memory surface
+    summary: Native C++ core lacks Rust ownership guarantees across buffers and client sockets.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L116
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 114b4133d4322311
+  - id: PAIN-KAKOUNE-003
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Terminal-only UI
+    summary: "No desktop GUI, web wasm32, mobile, or structured diff/review canvas inside the core editor."
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L117
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e5cf0b3257871b86
+  - id: PAIN-KAKOUNE-004
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Extended-key gaps
+    summary: Modern Super and Meta protocol requests (#5598) remain open.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L118
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b2f2ec689a95ecbd
+  - id: PAIN-KAKOUNE-005
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Shell-evaluated backup and hook logic that produced GHSA-h99r-h8cp-vwcq (CVE-2026-48120...
+    summary: Shell-evaluated backup and hook logic that produced GHSA-h99r-h8cp-vwcq (CVE-2026-48120 RCE).
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L221
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f292815be278c864
+  - id: PAIN-KAKOUNE-006
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: C++ memory-safety exposure and terminal-only rendering limits.
+    summary: C++ memory-safety exposure and terminal-only rendering limits.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L222
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5cdb3233e252d76e
+  - id: PAIN-KAKOUNE-007
+    kind: pain-point
+    source_slug: kakoune
+    source_name: kakoune
+    verdict: Supersede
+    domain: Editor and UI
+    title: Open extended-keyboard (#5598) and non-ASCII title (#5581) friction.
+    summary: Open extended-keyboard (#5598) and non-ASCII title (#5581) friction.
+    origin: dossier
+    origin_ref: dossiers/kakoune/README.md#L223
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9798adaca1b0e5bd
   - id: PAIN-KAKU-001
     kind: pain-point
     source_slug: kaku
@@ -477733,6 +480209,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: db91cea949791568
+  - id: PAIN-LADYBIRD-001
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Alpha velocity vs. attack surface
+    summary: Frequent alpha builds (2026.52.0 to 2026.53.2 in eleven days) drive rapid progress alongside 62 published GHSAs.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L116
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 383f2265ab80db92
+  - id: PAIN-LADYBIRD-002
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Dual-language transition
+    summary: Co-maintaining CMakeLists.txt C++ code and Cargo.toml Rust crates splits build ergonomics and memory-safety guarantees.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L117
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 54366f1ff1521080
+  - id: PAIN-LADYBIRD-003
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Consumer desktop focus
+    summary: "UI/ targets general-purpose browsing (extensions, Jump Lists, floating URL bar) rather than deterministic agent snapshots."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L118
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9e71f80e53d38cb7
+  - id: PAIN-LADYBIRD-004
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: IPC complexity
+    summary: "Cross-process browser architecture multiplies origin validation pitfalls (BlobURLStore, WebUI channels, URL metadata)."
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L119
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 679a614ba19c7fc1
+  - id: PAIN-LADYBIRD-005
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Trusting renderer-asserted origin metadata (GHSA-98qq-mvmh-f56c) or cross-origin BlobUR...
+    summary: Trusting renderer-asserted origin metadata (GHSA-98qq-mvmh-f56c) or cross-origin BlobURLStore IPC (GHSA-xqmg-2vfm-qfxr).
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L222
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 375ad0fecac89fb5
+  - id: PAIN-LADYBIRD-006
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Exposing live about:settings WebUI channels to script-triggered navigation (GHSA-799w-3...
+    summary: Exposing live about:settings WebUI channels to script-triggered navigation (GHSA-799w-3xrx-xg9p).
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L223
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e8914594f3fc9ed1
+  - id: PAIN-LADYBIRD-007
+    kind: pain-point
+    source_slug: ladybird
+    source_name: ladybird
+    verdict: Supersede
+    domain: Surfaces and Packaging
+    title: Alpha-stage C++ memory corruption vectors across LibWeb SMIL and Qt UI layers.
+    summary: Alpha-stage C++ memory corruption vectors across LibWeb SMIL and Qt UI layers.
+    origin: dossier
+    origin_ref: dossiers/ladybird/README.md#L224
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 18fbc9bf5274a04b
   - id: PAIN-LANCEDB-001
     kind: pain-point
     source_slug: lancedb
@@ -490453,6 +493069,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 794eecb86b27d28a
+  - id: PAIN-MICRO-001
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Go 1.19 baseline
+    summary: "Stays compatible with older toolchains while pinning legacy dependencies (testify v1.4.0, yaml.v2 v2.2.8)."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: acfd647c76f8bf9e
+  - id: PAIN-MICRO-002
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Slow stable cadence
+    summary: 16 months between v2.0.14 (2024-08-27) and v2.0.15 (2025-12-31).
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 96c4d9ad5aa4e3d9
+  - id: PAIN-MICRO-003
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: No ADE/LSP core
+    summary: Built as a lightweight file editor rather than an agentic multi-surface workspace.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L116
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e1fe8388fd3b780d
+  - id: PAIN-MICRO-004
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: Forked dependencies
+    summary: "Maintains forks of tcell/v2, json5, and go-shellquote (replace directives in go.mod)."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L117
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 25f983f307b8cea0
+  - id: PAIN-MICRO-005
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: "go 1.19 baseline with forked tcell/v2, json5, and go-shellquote replace directives."
+    summary: "go 1.19 baseline with forked tcell/v2, json5, and go-shellquote replace directives."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L220
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 125bf84613ce6261
+  - id: PAIN-MICRO-006
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Unsandboxed in-process gopher-lua extensions.
+    summary: Unsandboxed in-process gopher-lua extensions.
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L221
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7915c4c64723bc86
+  - id: PAIN-MICRO-007
+    kind: pain-point
+    source_slug: micro
+    source_name: micro
+    verdict: Supersede
+    domain: Editor and UI
+    title: "Open CRLF spellcheck (#4342), multi-cursor paste (#4345), and missing rectangle selecti..."
+    summary: "Open CRLF spellcheck (#4342), multi-cursor paste (#4345), and missing rectangle selection (#4337) defects."
+    origin: dossier
+    origin_ref: dossiers/micro/README.md#L222
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f30faed36499c4e3
   - id: PAIN-MICROK8S-001
     kind: pain-point
     source_slug: microk8s
@@ -493133,6 +495889,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: f731d75de961b55b
+  - id: PAIN-MODS-001
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Frozen codebase
+    summary: v1.8.1 (2025-07-10) predates newer provider APIs and MCP spec revisions.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L114
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d5f8f62938f5c605
+  - id: PAIN-MODS-002
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: No active owner
+    summary: Charmbracelet shifted roadmap effort to crush run.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L115
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 50bd6d7d6340a71f
+  - id: PAIN-MODS-003
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Terminal and Multiplexer
+    title: Standalone store
+    summary: "db.go creates an isolated conversation database disconnected from editor, PTY, and Git checkpoints."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L116
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 79873ae053bd26f3
+  - id: PAIN-MODS-004
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Go SDK dependency weight
+    summary: "go.mod pulls aws-sdk-go-v2, azcore, openai-go, anthropic-sdk-go, cohere-go, and ollama into a small CLI."
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L117
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a11237e364d7cf2c
+  - id: PAIN-MODS-005
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Archived 2026-03-09 maintenance freeze and stale v1.8.1 release (2025-07-10).
+    summary: Archived 2026-03-09 maintenance freeze and stale v1.8.1 release (2025-07-10).
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L220
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c87e18717b0ca27f
+  - id: PAIN-MODS-006
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Unpatched Google provider crash (#662) and unguarded mcp.go tool execution.
+    summary: Unpatched Google provider crash (#662) and unguarded mcp.go tool execution.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L221
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cff57c38787cdeca
+  - id: PAIN-MODS-007
+    kind: pain-point
+    source_slug: mods
+    source_name: mods
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Isolated CLI SQLite database separated from ADE checkpoints and policy rules.
+    summary: Isolated CLI SQLite database separated from ADE checkpoints and policy rules.
+    origin: dossier
+    origin_ref: dossiers/mods/README.md#L222
+    sharbh_owner: srx-kit
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9d21a60a625cb1c1
   - id: PAIN-MOLTIS-001
     kind: pain-point
     source_slug: moltis
@@ -536153,6 +539049,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 1cc6e7ce5de0b167
+  - id: PAIN-SERVO-001
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Copyleft license friction
+    summary: "MPL-2.0 blocks static embedding inside Sharbh's Apache-2.0 core workspace."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L119
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 810a94c5182e2a50
+  - id: PAIN-SERVO-002
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: FFI engine surface
+    summary: Binding C++ SpiderMonkey (mozjs_sys) reintroduces memory-safety crashes despite Rust layout and style crates.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L120
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c5d76c1809594d49
+  - id: PAIN-SERVO-003
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Large backlog
+    summary: "3,148 open issues reflect full web-platform complexity and ongoing multiprocess stabilization (#51258)."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L121
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fafd970d771e16f7
+  - id: PAIN-SERVO-004
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Build tool indirection
+    summary: ./mach adds Python-oriented workflow overhead compared with pure Cargo workspace builds.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L122
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6173048c9b734ce7
+  - id: PAIN-SERVO-005
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: MPL-2.0 copyleft obligations that block clean Apache-2.0 core bundling.
+    summary: MPL-2.0 copyleft obligations that block clean Apache-2.0 core bundling.
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L225
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1087eca002e13d2
+  - id: PAIN-SERVO-006
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Unisolated embedder preference APIs inside about:srcdoc iframes (GHSA-g642-f7qj-wgxp).
+    summary: Unisolated embedder preference APIs inside about:srcdoc iframes (GHSA-g642-f7qj-wgxp).
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L226
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2b46060aef574397
+  - id: PAIN-SERVO-007
+    kind: pain-point
+    source_slug: servo
+    source_name: servo
+    verdict: Disqualified
+    domain: Security and Sandboxing
+    title: "Refresh-based sandbox bypasses (CVE-2026-61715, CVE-2026-61713) and mozjs_sys crash exp..."
+    summary: "Refresh-based sandbox bypasses (CVE-2026-61715, CVE-2026-61713) and mozjs_sys crash exposure."
+    origin: dossier
+    origin_ref: dossiers/servo/README.md#L227
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 13ab2cce0330dc57
   - id: PAIN-SGLANG-001
     kind: pain-point
     source_slug: sglang
@@ -551433,6 +554469,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 24b6a9e00c9b1923
+  - id: PAIN-TMUX-001
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: C implementation surface
+    summary: Mature and compact C code still carries inherent memory-safety risk compared with pure Rust.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L114
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 33882e6c93bd9bf6
+  - id: PAIN-TMUX-002
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Token Optimization
+    title: Text-oriented control protocol
+    summary: Legacy line-oriented control.c streams lack typed binary framing and cryptographic client tokens.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L115
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 294ad7c840aeba04
+  - id: PAIN-TMUX-003
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: External emulator coupling
+    summary: "tmux must pass through Kitty (image-kitty.c), Sixel (image-sixel.c), and CSI ?2026 sequences across two parsers."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L116
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8ac41393d9c730fd
+  - id: PAIN-TMUX-004
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: VCS and Worktrees
+    title: No native ADE semantics
+    summary: "tmux has no concept of worktrees, HolisticCheckpoint rewinds, or DropPasteGuard safety checks."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L117
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e7af11fa0ac7699f
+  - id: PAIN-TMUX-005
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Manual C memory management across image and escape-sequence decoders.
+    summary: Manual C memory management across image and escape-sequence decoders.
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L220
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 962d7b07a64dcab7
+  - id: PAIN-TMUX-006
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Dropped synchronized-update markers (#6136, CSI ?2026l) across double-parsed output str..."
+    summary: "Dropped synchronized-update markers (#6136, CSI ?2026l) across double-parsed output streams."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L221
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6d75271dea81247a
+  - id: PAIN-TMUX-007
+    kind: pain-point
+    source_slug: tmux
+    source_name: tmux
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Missing built-in prompt-injection sanitization (arXiv:[2412.06090v1](https://arxiv.org/..."
+    summary: "Missing built-in prompt-injection sanitization (arXiv:[2412.06090v1](https://arxiv.org/abs/2412.06090v1)) and K-INV-12 secret scrubbing."
+    origin: dossier
+    origin_ref: dossiers/tmux/README.md#L222
+    sharbh_owner: srx-pty
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b9b66302bfb41689
   - id: PAIN-TMUX-MUX-001
     kind: pain-point
     source_slug: tmux-mux
