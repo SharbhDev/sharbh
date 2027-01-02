@@ -202,12 +202,15 @@ pub(crate) fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "ricursive" => Some("ricursive"),
         "hunyuan_vl" => Some("hunyuan_vl"),
         "paddleocr" => Some("paddleocr"),
+        "sensenova_u1" => Some("sensenova_u1"),
+        "cogvlm" => Some("cogvlm"),
+        "talkie" => Some("talkie"),
         _ => None,
     }
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `hunyuan_vl`, `paddleocr`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `kolibri1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `hunyuan_vl`, `paddleocr`, `sensenova_u1`, `cogvlm`, `talkie`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `kolibri1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -259,7 +262,11 @@ impl ArchSpec {
         if raw_expert_count > MAX_GQA_EXPERTS {
             candle_core::bail!("invalid expert_count={raw_expert_count} (0..={MAX_GQA_EXPERTS})");
         }
-        if matches!(arch, "hunyuan_vl" | "paddleocr") && raw_expert_count > 1 {
+        if matches!(
+            arch,
+            "hunyuan_vl" | "paddleocr" | "sensenova_u1" | "cogvlm" | "talkie"
+        ) && raw_expert_count > 1
+        {
             candle_core::bail!("{arch} does not support MoE (expert_count={raw_expert_count})");
         }
         let (expert_count, expert_used_count, norm_topk_prob) = if raw_expert_count > 1 {
@@ -393,6 +400,28 @@ impl ArchSpec {
         if head_count.checked_mul(head_dim).is_none() {
             candle_core::bail!("attention output dimension overflow");
         }
+        if arch == "cogvlm"
+            && (head_count_kv != head_count || head_count * head_dim != embedding_length)
+        {
+            candle_core::bail!(
+                "cogvlm requires MHA with head_count_kv == head_count and head_count * head_dim == embedding_length"
+            );
+        }
+        if arch == "sensenova_u1" {
+            if head_dim < 4 || !head_dim.is_multiple_of(4) {
+                candle_core::bail!("sensenova_u1 requires head_dim divisible by 4, got {head_dim}");
+            }
+            let spatial = meta_f32(ct, "sensenova_u1.rope.freq_base_spatial").ok_or_else(|| {
+                candle_core::Error::Msg(
+                    "sensenova_u1 requires positive sensenova_u1.rope.freq_base_spatial".to_owned(),
+                )
+            })?;
+            if !spatial.is_finite() || spatial <= 0.0 {
+                candle_core::bail!(
+                    "sensenova_u1 requires positive sensenova_u1.rope.freq_base_spatial"
+                );
+            }
+        }
 
         let raw_rope_dim = meta_u32(ct, &format!("{prefix}.rope.dimension_count"))
             .map(|v| v as usize)
@@ -404,6 +433,9 @@ impl ArchSpec {
                 );
             }
             raw_rope_dim / 2
+        } else if arch == "sensenova_u1" {
+            // For 1D text inputs [t, 0, 0, 0], only the temporal half [0..head_dim/2) rotates.
+            head_dim / 2
         } else {
             raw_rope_dim
         };
@@ -433,6 +465,8 @@ impl ArchSpec {
                 | "qwen3vlmoe"
                 | "hunyuan_vl"
                 | "paddleocr"
+                | "cogvlm"
+                | "talkie"
         ) && rope_dim != head_dim
         {
             candle_core::bail!(
@@ -518,9 +552,14 @@ impl ArchSpec {
         } else {
             10_000.0
         };
-        let mut rope_freq_base = meta_f32(ct, &format!("{prefix}.rope.freq_base"))
-            .map(f64::from)
-            .unwrap_or(default_rope_base);
+        let mut rope_freq_base = if arch == "cogvlm" {
+            // cogvlm.cpp::get_rope_params forces plain NeoX RoPE with freq_base = 10000.0.
+            10_000.0
+        } else {
+            meta_f32(ct, &format!("{prefix}.rope.freq_base"))
+                .map(f64::from)
+                .unwrap_or(default_rope_base)
+        };
         if !rope_freq_base.is_finite() || rope_freq_base <= 0.0 {
             candle_core::bail!("invalid rope_freq_base={rope_freq_base}");
         }
@@ -921,7 +960,11 @@ impl ArchSpec {
         } else {
             None
         };
-        let rope_scaling = parse_rope_scaling(ct, prefix, context_length)?;
+        let rope_scaling = if arch == "cogvlm" {
+            RopeScaling::None
+        } else {
+            parse_rope_scaling(ct, prefix, context_length)?
+        };
         if matches!(arch, "qwen2vl" | "qwen3vl" | "qwen3vlmoe" | "paddleocr") {
             validate_mrope_sections(ct, prefix, head_dim, true)?;
         } else if arch == "hunyuan_vl" {
@@ -1007,6 +1050,9 @@ impl ArchSpec {
                 | "ricursive"
                 | "hunyuan_vl"
                 | "paddleocr"
+                | "sensenova_u1"
+                | "cogvlm"
+                | "talkie"
         );
         let expert_gating_func = match meta_u32(ct, &format!("{prefix}.expert_gating_func")) {
             None | Some(0) => match arch {
@@ -1286,7 +1332,7 @@ impl ArchSpec {
         let use_post_rope_qk_l2_norm = arch == "llama4" && expert_count != 128;
         let use_post_rope_qk_norm = matches!(
             arch,
-            "hunyuan-dense" | "hunyuan-moe" | "hunyuan_vl" | "maincoder"
+            "hunyuan-dense" | "hunyuan-moe" | "hunyuan_vl" | "maincoder" | "talkie"
         );
         let residual_scale = if arch == "minicpm" {
             let default_rs = 1.4_f32 / (block_count as f32).sqrt();
@@ -1327,7 +1373,7 @@ impl ArchSpec {
                 candle_core::bail!("invalid logit_scale={ls}");
             }
             ls
-        } else if matches!(arch, "muse-glimmer" | "muse-spark") {
+        } else if matches!(arch, "muse-glimmer" | "muse-spark" | "talkie") {
             let key = format!("{prefix}.logit_scale");
             let ls = meta_f32(ct, &key)
                 .ok_or_else(|| candle_core::Error::Msg(format!("{arch} requires {key}")))?;
@@ -1352,7 +1398,13 @@ impl ArchSpec {
         };
         let logit_scale_is_mult = matches!(
             arch,
-            "command-r" | "cohere2" | "cohere2moe" | "muse-glimmer" | "muse-spark" | "grok"
+            "command-r"
+                | "cohere2"
+                | "cohere2moe"
+                | "muse-glimmer"
+                | "muse-spark"
+                | "grok"
+                | "talkie"
         );
         let parallel_residual = if arch == "gptneox" {
             meta_bool(ct, "gptneox.use_parallel_residual").unwrap_or(true)
@@ -1544,6 +1596,16 @@ enum QkNorm {
         bias: Option<Tensor>,
         eps: f64,
     },
+    /// Split-half per-head RMSNorm (`[1, 1, 1, 2, head_dim/2]`), used by `sensenova_u1`.
+    SplitHalfRms {
+        weight: Tensor,
+        eps: f64,
+    },
+    /// Per-head RMSNorm with scalar gain (`[1, n_heads, 1, 1]`), used by `talkie`.
+    PerHeadRmsScalarGain {
+        gain: Tensor,
+        eps: f64,
+    },
 }
 
 impl QkNorm {
@@ -1551,8 +1613,10 @@ impl QkNorm {
         match self {
             Self::Rms(rms) => rms.forward(x),
             Self::Layer(ln) => ln.forward(x),
-            Self::PerHeadLayerNorm { .. } => {
-                candle_core::bail!("per-head LayerNorm QK-norm cannot run on full projection")
+            Self::PerHeadLayerNorm { .. }
+            | Self::SplitHalfRms { .. }
+            | Self::PerHeadRmsScalarGain { .. } => {
+                candle_core::bail!("per-head QK-norm cannot run on full projection")
             }
         }
     }
@@ -1583,6 +1647,19 @@ impl QkNorm {
                 } else {
                     Ok(out)
                 }
+            }
+            Self::SplitHalfRms { weight, eps } => {
+                let (b, h, t, d) = x.dims4()?;
+                let half = d / 2;
+                let x2 = x.reshape((b, h, t, 2, half))?;
+                let mean_sqr = x2.sqr()?.mean_keepdim(4)?;
+                let normed = x2.broadcast_div(&(mean_sqr + *eps)?.sqrt()?)?;
+                normed.broadcast_mul(weight)?.reshape((b, h, t, d))
+            }
+            Self::PerHeadRmsScalarGain { gain, eps } => {
+                let mean_sqr = x.sqr()?.mean_keepdim(3)?;
+                let normed = x.broadcast_div(&(mean_sqr + *eps)?.sqrt()?)?;
+                normed.broadcast_mul(gain)
             }
         }
     }
@@ -2462,6 +2539,7 @@ struct GqaLayer {
     attn_sub_norm: Option<NormLayer>,
     attn_sinks: Option<Tensor>,
     attn_vres_mix: Option<f32>,
+    embed_skip_scale: Option<f32>,
     q_norm: Option<QkNorm>,
     k_norm: Option<QkNorm>,
     attn_norm: Option<NormLayer>,
@@ -2551,6 +2629,7 @@ impl GqaModel {
                 | "step35"
                 | "jais"
                 | "baichuan"
+                | "talkie"
         ) {
             candle_core::bail!("{} requires output.weight", spec.arch);
         } else {
@@ -2565,6 +2644,12 @@ impl GqaModel {
         let alibi_max_bias = parse_alibi_max_bias_for_arch(&spec.arch, ct, spec.block_count)?;
         let output_norm = if spec.arch == "olmo" {
             NormLayer::Layer(LayerNorm::unit(
+                spec.embedding_length,
+                spec.rms_norm_eps,
+                device,
+            )?)
+        } else if spec.arch == "talkie" {
+            NormLayer::Rms(RmsNorm::unit(
                 spec.embedding_length,
                 spec.rms_norm_eps,
                 device,
@@ -2620,7 +2705,7 @@ impl GqaModel {
         let rope_local =
             build_local_rope_tables(&spec, ct, max_rope_len, rope_factors.is_some(), device)?;
 
-        let embed_norm = if matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark") {
+        let embed_norm = if matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark" | "talkie") {
             Some(NormLayer::Rms(RmsNorm::unit(
                 spec.embedding_length,
                 spec.rms_norm_eps,
@@ -3212,6 +3297,11 @@ impl GqaStage {
     ) -> candle_core::Result<Self> {
         let spec = ArchSpec::from_gguf(arch, ct)?;
         let (start_layer, end_layer) = validate_stage_plan(&spec, &stage)?;
+        if spec.arch == "talkie" && !stage.owns_embedding {
+            candle_core::bail!(
+                "talkie non-embedding pipeline stage unsupported (requires embd_skip from stage 0)"
+            );
+        }
         if spec.arch == "ricursive"
             && !stage.owns_embedding
             && ct
@@ -3260,6 +3350,12 @@ impl GqaStage {
         let (output_norm, lm_head, lm_head_b) = if stage.owns_lm_head {
             let norm = if spec.arch == "olmo" {
                 NormLayer::Layer(LayerNorm::unit(
+                    spec.embedding_length,
+                    spec.rms_norm_eps,
+                    device,
+                )?)
+            } else if spec.arch == "talkie" {
+                NormLayer::Rms(RmsNorm::unit(
                     spec.embedding_length,
                     spec.rms_norm_eps,
                     device,
@@ -3324,6 +3420,7 @@ impl GqaStage {
                     | "step35"
                     | "jais"
                     | "baichuan"
+                    | "talkie"
             ) {
                 candle_core::bail!("{} requires output.weight", spec.arch);
             } else {
@@ -3362,7 +3459,7 @@ impl GqaStage {
         let rope_local =
             build_local_rope_tables(&spec, ct, max_rope_len, rope_factors.is_some(), device)?;
         let embed_norm = if stage.owns_embedding
-            && matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark")
+            && matches!(spec.arch.as_str(), "muse-glimmer" | "muse-spark" | "talkie")
         {
             Some(NormLayer::Rms(RmsNorm::unit(
                 spec.embedding_length,
@@ -4800,6 +4897,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "bloom"
                     | "jais"
                     | "mpt"
+                    | "cogvlm"
             ) {
                 candle_core::bail!("{} requires {fused_qkv_name}", spec.arch);
             }
@@ -4858,7 +4956,62 @@ fn load_gqa_layers<R: Read + Seek>(
 
         let q_norm_name = format!("{pfx}.attn_q_norm.weight");
         let k_norm_name = format!("{pfx}.attn_k_norm.weight");
-        let (q_norm, k_norm) = if spec.arch == "domynedge" {
+        let (q_norm, k_norm) = if spec.arch == "sensenova_u1" {
+            let mut load_split_half = |name: &str| -> candle_core::Result<QkNorm> {
+                let info = ct.tensor_infos.get(name).ok_or_else(|| {
+                    candle_core::Error::Msg(format!("sensenova_u1 requires {name}"))
+                })?;
+                if info.shape.dims() != [spec.head_dim] {
+                    candle_core::bail!(
+                        "{name} shape mismatch: expected [{}], got {:?}",
+                        spec.head_dim,
+                        info.shape.dims()
+                    );
+                }
+                let w = ct
+                    .tensor(reader, name, device)?
+                    .dequantize(device)?
+                    .to_dtype(DType::F32)?
+                    .reshape((1, 1, 1, 2, spec.head_dim / 2))?
+                    .contiguous()?;
+                Ok(QkNorm::SplitHalfRms {
+                    weight: w,
+                    eps: spec.rms_norm_eps,
+                })
+            };
+            (
+                Some(load_split_half(&q_norm_name)?),
+                Some(load_split_half(&k_norm_name)?),
+            )
+        } else if spec.arch == "talkie" {
+            let q_info = ct
+                .tensor_infos
+                .get(&q_norm_name)
+                .ok_or_else(|| candle_core::Error::Msg(format!("talkie requires {q_norm_name}")))?;
+            if q_info.shape.dims() != [spec.head_count, 1] {
+                candle_core::bail!(
+                    "{q_norm_name} shape mismatch: expected [{}, 1], got {:?}",
+                    spec.head_count,
+                    q_info.shape.dims()
+                );
+            }
+            let gain = ct
+                .tensor(reader, &q_norm_name, device)?
+                .dequantize(device)?
+                .to_dtype(DType::F32)?
+                .reshape((1, spec.head_count, 1, 1))?
+                .contiguous()?;
+            let qn = Some(QkNorm::PerHeadRmsScalarGain {
+                gain,
+                eps: spec.rms_norm_eps,
+            });
+            let kn = Some(QkNorm::Rms(RmsNorm::unit(
+                spec.head_dim,
+                spec.rms_norm_eps,
+                device,
+            )?));
+            (qn, kn)
+        } else if spec.arch == "domynedge" {
             let kn_info = ct.tensor_infos.get(&k_norm_name).ok_or_else(|| {
                 candle_core::Error::Msg(format!("domynedge requires {k_norm_name}"))
             })?;
@@ -5098,6 +5251,19 @@ fn load_gqa_layers<R: Read + Seek>(
                     spec.rms_norm_eps,
                     device,
                 )?),
+            )
+        } else if spec.arch == "talkie" {
+            (
+                Some(NormLayer::Rms(RmsNorm::unit(
+                    spec.embedding_length,
+                    spec.rms_norm_eps,
+                    device,
+                )?)),
+                Some(NormLayer::Rms(RmsNorm::unit(
+                    spec.embedding_length,
+                    spec.rms_norm_eps,
+                    device,
+                )?)),
             )
         } else if spec.arch == "exaone4" || (spec.arch == "chameleon" && chameleon_swin_norm) {
             (None, None)
@@ -6586,6 +6752,27 @@ fn load_gqa_layers<R: Read + Seek>(
             None
         };
 
+        let embed_skip_scale = if spec.arch == "talkie" {
+            let scale_name = format!("{pfx}.layer_output_scale.weight");
+            let raw = ct
+                .tensor(reader, &scale_name, &Device::Cpu)?
+                .dequantize(&Device::Cpu)?
+                .to_dtype(DType::F32)?;
+            if raw.dims() != [1] {
+                candle_core::bail!(
+                    "{scale_name} shape mismatch: expected [1], got {:?}",
+                    raw.dims()
+                );
+            }
+            let v = raw.to_vec1::<f32>()?[0];
+            if !v.is_finite() {
+                candle_core::bail!("non-finite {scale_name}={v}");
+            }
+            Some(v)
+        } else {
+            None
+        };
+
         layers.push(GqaLayer {
             qkv,
             wo,
@@ -6599,6 +6786,7 @@ fn load_gqa_layers<R: Read + Seek>(
             attn_sub_norm,
             attn_sinks,
             attn_vres_mix,
+            embed_skip_scale,
             q_norm,
             k_norm,
             attn_norm,
@@ -7204,6 +7392,12 @@ fn run_gqa_layers(
                 (mlp_out + &ffn_inp)?
             };
         }
+        if let Some(scale) = layer.embed_skip_scale {
+            let Some(skip_base) = x0 else {
+                candle_core::bail!("layer_output_scale requires embedding stage x0");
+            };
+            h = (h + (skip_base * f64::from(scale))?)?;
+        }
         if let Some(ref lnorm) = layer.loop_norm {
             h = lnorm.forward(&h)?;
         }
@@ -7501,7 +7695,7 @@ fn load_global_rope_factors<R: Read + Seek>(
     spec: &ArchSpec,
     max_rope_len: usize,
 ) -> candle_core::Result<Option<Vec<f32>>> {
-    if spec.arch == "pangu-embedded" {
+    if matches!(spec.arch.as_str(), "pangu-embedded" | "cogvlm") {
         return Ok(None);
     }
     let half_dim = spec.rope_dim / 2;

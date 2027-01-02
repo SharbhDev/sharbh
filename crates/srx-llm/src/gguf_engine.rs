@@ -3009,7 +3009,7 @@ mod tests {
     }
 
     #[test]
-    fn supported_gguf_arch_covers_wave_6z_7a_7b_and_rejects_gemma2() {
+    fn supported_gguf_arch_covers_wave_6z_to_7c_and_rejects_gemma2() {
         for arch in [
             "chameleon",
             "grok",
@@ -3020,6 +3020,9 @@ mod tests {
             "hunyuan_vl",
             "paddleocr",
             "kolibri1",
+            "sensenova_u1",
+            "cogvlm",
+            "talkie",
         ] {
             assert!(
                 super::is_supported_gguf_arch(arch),
