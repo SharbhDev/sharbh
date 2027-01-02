@@ -194,6 +194,33 @@ fn validate_socket_path(sock: &Path) -> Result<(), String> {
     }
 }
 
+/// Builds a connection-failure message whose remediation hint matches the daemon state.
+///
+/// When the client socket exists, a `srxd` is present but did not answer, so the user must
+/// stop it. `srx daemon stop` now reaches a daemon one protocol version older, so it handles
+/// the common upgrade case; a stuck daemon is named by the lock it holds so the user can end
+/// it. When the socket is absent, no daemon runs, so `srx daemon start` is the next step.
+#[cfg(unix)]
+fn connect_failure_message(sock: &Path, detail: impl fmt::Display) -> String {
+    if sock.exists() {
+        let lock = sock
+            .parent()
+            .map(|p| p.join("srxd.lock"))
+            .unwrap_or_else(|| PathBuf::from("srxd.lock"));
+        format!(
+            "cannot connect to srxd at {} ({detail}); a srxd is present but did not answer. \
+If you upgraded, an older srxd may still be running: stop it with `srx daemon stop`, then retry. \
+If it does not stop, end the srxd process that holds {}, then run `srx daemon start`.",
+            sock.display(),
+            lock.display()
+        )
+    } else {
+        format!(
+            "cannot connect to srxd at {} ({detail}); run `srx daemon start`",
+            sock.display()
+        )
+    }
+}
 /// Sends a typed JSON RPC request and preserves structured [`ErrorPayload`] codes.
 #[cfg(unix)]
 pub fn rpc_call_structured<Req: Serialize, Resp: DeserializeOwned>(
@@ -216,10 +243,7 @@ pub fn rpc_call_structured<Req: Serialize, Resp: DeserializeOwned>(
     })?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| RpcClientError {
         code: None,
-        message: format!(
-            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-            sock.display()
-        ),
+        message: connect_failure_message(&sock, &e),
     })?;
     let body = serde_json::to_vec(req).map_err(|e| RpcClientError {
         code: Some("bad_request".to_owned()),
@@ -273,10 +297,7 @@ pub fn rpc_call_raw_with_ext_caps<Req: Serialize>(
         LocalRpcClient::connect_with_ext_caps(&sock, plane, 0, ext_caps).map_err(|e| {
             RpcClientError {
                 code: None,
-                message: format!(
-                    "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-                    sock.display()
-                ),
+                message: connect_failure_message(&sock, &e),
             }
         })?;
     let negotiated = client.negotiated_ext_caps().to_vec();
@@ -486,10 +507,7 @@ pub fn rpc_call_postcard_raw(
     })?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| RpcClientError {
         code: None,
-        message: format!(
-            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-            sock.display()
-        ),
+        message: connect_failure_message(&sock, &e),
     })?;
     client.call_raw(kind, body).map_err(parse_proto_error)
 }
@@ -515,10 +533,7 @@ pub fn rpc_call_empty_structured<Resp: DeserializeOwned>(
     })?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| RpcClientError {
         code: None,
-        message: format!(
-            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-            sock.display()
-        ),
+        message: connect_failure_message(&sock, &e),
     })?;
     let resp_bytes = client
         .call_raw(kind, Vec::new())
@@ -608,12 +623,8 @@ pub fn rpc_call_with_ext<Req: Serialize, Resp: DeserializeOwned>(
         _ => state_dir.join("client.sock"),
     };
     validate_socket_path(&sock)?;
-    let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| {
-        format!(
-            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-            sock.display()
-        )
-    })?;
+    let mut client =
+        LocalRpcClient::connect(&sock, plane).map_err(|e| connect_failure_message(&sock, &e))?;
     let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let resp_bytes = client
         .call_raw_with_ext(kind, body, ext_bytes)
@@ -634,12 +645,39 @@ pub fn rpc_call_empty<Resp: DeserializeOwned>(
         _ => state_dir.join("client.sock"),
     };
     validate_socket_path(&sock)?;
-    let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| {
-        format!(
-            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
-            sock.display()
-        )
-    })?;
+    let mut client =
+        LocalRpcClient::connect(&sock, plane).map_err(|e| connect_failure_message(&sock, &e))?;
+    let resp_bytes = client
+        .call_raw(kind, Vec::new())
+        .map_err(proto_error_message)?;
+    serde_json::from_slice(&resp_bytes).map_err(|e| format!("invalid srxd response JSON: {e}"))
+}
+
+/// Sends an empty-body admin RPC (`shutdown` or `ping`), tolerating a daemon one protocol
+/// version older.
+///
+/// First tries the current protocol. If that fails, retries while accepting a daemon one minor
+/// version older (the `N-1` rule), so `srx daemon stop` and `srx daemon status` reach an older
+/// `srxd` that an upgrade left resident. A read timeout bounds each attempt so a suspended
+/// daemon cannot block the command.
+#[cfg(unix)]
+pub fn rpc_call_empty_compat<Resp: DeserializeOwned>(
+    state_dir: &Path,
+    plane: SocketPlane,
+    kind: u16,
+) -> Result<Resp, String> {
+    validate_state_dir_for_rpc(state_dir)?;
+    let sock = match plane {
+        SocketPlane::Admin => state_dir.join("admin.sock"),
+        _ => state_dir.join("client.sock"),
+    };
+    validate_socket_path(&sock)?;
+    let timeout = std::time::Duration::from_secs(3);
+    let mut client = match LocalRpcClient::connect_admin(&sock, plane, Some(timeout), false) {
+        Ok(c) => c,
+        Err(_) => LocalRpcClient::connect_admin(&sock, plane, Some(timeout), true)
+            .map_err(|e| connect_failure_message(&sock, &e))?,
+    };
     let resp_bytes = client
         .call_raw(kind, Vec::new())
         .map_err(proto_error_message)?;
@@ -1125,5 +1163,48 @@ mod tests {
         let _ = std::fs::write(&file, b"x");
         assert!(validate_existing_dir(&file, "workspace_root").is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_failure_message_present_socket_hints_stop() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("srx-connhint-p-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sock = dir.join("client.sock");
+        let listener = UnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        let msg = connect_failure_message(&sock, "failed to fill whole buffer");
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            msg.contains("srx daemon stop"),
+            "present socket must hint stop: {msg}"
+        );
+        assert!(
+            msg.contains("did not answer"),
+            "present socket must explain: {msg}"
+        );
+        assert!(
+            msg.contains("srxd.lock"),
+            "present socket must name the lock: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_failure_message_absent_socket_hints_start() {
+        let dir = std::env::temp_dir().join(format!("srx-connhint-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("client.sock");
+        let msg = connect_failure_message(&sock, "stat: No such file or directory");
+        assert!(
+            msg.contains("run `srx daemon start`"),
+            "absent socket must hint start: {msg}"
+        );
+        assert!(
+            !msg.contains("srx daemon stop"),
+            "absent socket must not hint stop: {msg}"
+        );
     }
 }

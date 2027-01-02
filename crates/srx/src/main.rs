@@ -5920,6 +5920,38 @@ fn cmd_doctor(
     Ok(())
 }
 
+/// Builds the `daemon status` report for a daemon that did not answer `CMD_PING`, even after the
+/// one-version-older (`N-1`) retry.
+///
+/// When the socket or lock is present, a `srxd` is there but unreachable (suspended, stuck, or
+/// more than one version old), so the report says so and names the working recovery path. When
+/// neither is present, no daemon runs, so the report says the daemon is stopped.
+fn daemon_status_unreachable(dir: &Path) -> (serde_json::Value, String) {
+    let lock_present = dir.join("srxd.lock").exists();
+    let sock_present = dir.join("client.sock").exists();
+    let present = lock_present || sock_present;
+    let out = serde_json::json!({
+        "action": "status",
+        "running": false,
+        "reachable": false,
+        "present": present,
+        "state_dir": dir.display().to_string(),
+        "lock_present": lock_present,
+    });
+    let text = if present {
+        format!(
+            "srxd present but not responding (state_dir={}, lock_present={lock_present}); stop it with `srx daemon stop` (or end the srxd process that holds {}), then run `srx daemon start`",
+            dir.display(),
+            dir.join("srxd.lock").display()
+        )
+    } else {
+        format!(
+            "srxd stopped (state_dir={}, lock_present={lock_present})",
+            dir.display()
+        )
+    };
+    (out, text)
+}
 fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result<(), String> {
     match action {
         DaemonAction::Start {
@@ -5954,8 +5986,11 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
         }
         DaemonAction::Status { state_dir, json } => {
             let dir = resolve_state_dir(state_dir, global_state_dir.clone());
-            let live: Result<serde_json::Value, String> =
-                client::rpc_call_empty(&dir, srx_proto::SocketPlane::Client, srx_proto::CMD_PING);
+            let live: Result<serde_json::Value, String> = client::rpc_call_empty_compat(
+                &dir,
+                srx_proto::SocketPlane::Client,
+                srx_proto::CMD_PING,
+            );
             match live {
                 Ok(status) => {
                     let out = serde_json::json!({
@@ -5971,27 +6006,14 @@ fn cmd_daemon(action: DaemonAction, global_state_dir: Option<PathBuf>) -> Result
                     )
                 }
                 Err(_) => {
-                    let exists = dir.join("srxd.lock").exists();
-                    let out = serde_json::json!({
-                        "action": "status",
-                        "running": false,
-                        "state_dir": dir.display().to_string(),
-                        "lock_present": exists,
-                    });
-                    print_or_json(
-                        &out,
-                        json,
-                        &format!(
-                            "srxd stopped (state_dir={}, lock_present={exists})",
-                            dir.display()
-                        ),
-                    )
+                    let (out, text) = daemon_status_unreachable(&dir);
+                    print_or_json(&out, json, &text)
                 }
             }
         }
         DaemonAction::Stop { state_dir, json } => {
             let dir = resolve_state_dir(state_dir, global_state_dir.clone());
-            let resp: serde_json::Value = client::rpc_call_empty(
+            let resp: serde_json::Value = client::rpc_call_empty_compat(
                 &dir,
                 srx_proto::SocketPlane::Admin,
                 srx_proto::CMD_SHUTDOWN,
@@ -9464,6 +9486,33 @@ fn emit_cli_tool_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_status_unreachable_reports_present_when_socket_exists() {
+        let dir = std::env::temp_dir().join(format!("srx-status-p-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(dir.join("client.sock"), b"x").unwrap_or_else(|e| panic!("write: {e}"));
+        let (out, text) = daemon_status_unreachable(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.get("present").and_then(|v| v.as_bool()), Some(true));
+        assert!(text.contains("not responding"), "text: {text}");
+        assert!(text.contains("srx daemon stop"), "text: {text}");
+        assert!(text.contains("srxd.lock"), "text: {text}");
+        assert!(!text.contains("srxd stopped"), "text: {text}");
+    }
+
+    #[test]
+    fn daemon_status_unreachable_reports_stopped_when_no_footprint() {
+        let dir = std::env::temp_dir().join(format!("srx-status-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let (out, text) = daemon_status_unreachable(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.get("present").and_then(|v| v.as_bool()), Some(false));
+        assert!(text.contains("srxd stopped"), "text: {text}");
+        assert!(!text.contains("not responding"), "text: {text}");
+    }
 
     #[test]
     fn bare_mistyped_command_is_rejected_not_opened() {

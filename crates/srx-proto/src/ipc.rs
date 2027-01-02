@@ -529,6 +529,20 @@ fn sanitize_ipc_error(raw: &[u8]) -> String {
 }
 
 #[cfg(any(unix, windows))]
+/// Returns whether a daemon-negotiated protocol version is acceptable to the client.
+///
+/// The current version always passes. With `allow_older_n1`, a version exactly one minor older
+/// on the same major also passes (the `N-1` rule in `specs/proto.md`), so the admin `shutdown`
+/// and `ping` commands can reach a daemon that an upgrade left one version behind.
+fn negotiated_is_acceptable(negotiated: crate::ProtoVersion, allow_older_n1: bool) -> bool {
+    if negotiated == crate::ProtoVersion::CURRENT {
+        return true;
+    }
+    allow_older_n1
+        && negotiated.major == crate::ProtoVersion::CURRENT.major
+        && negotiated.minor.checked_add(1) == Some(crate::ProtoVersion::CURRENT.minor)
+}
+
 impl LocalRpcClient {
     /// Connects to `socket_path` with default client capabilities (`0`).
     pub fn connect(
@@ -553,6 +567,30 @@ impl LocalRpcClient {
         plane: crate::SocketPlane,
         client_caps: u64,
         ext_caps: &[&str],
+    ) -> Result<Self, ProtoError> {
+        Self::connect_inner(socket_path, plane, client_caps, ext_caps, None, false)
+    }
+
+    /// Connects for the admin `shutdown` and `ping` commands, accepting a daemon up to one
+    /// minor protocol version older (the `N-1` rule in `specs/proto.md`). Only the accepted
+    /// protocol version widens; the peer-credential and nonce checks stay unchanged. A
+    /// `read_timeout` bounds the handshake so a suspended daemon cannot block the caller.
+    pub fn connect_admin(
+        socket_path: &std::path::Path,
+        plane: crate::SocketPlane,
+        read_timeout: Option<std::time::Duration>,
+        allow_older_n1: bool,
+    ) -> Result<Self, ProtoError> {
+        Self::connect_inner(socket_path, plane, 0, &[], read_timeout, allow_older_n1)
+    }
+
+    fn connect_inner(
+        socket_path: &std::path::Path,
+        plane: crate::SocketPlane,
+        client_caps: u64,
+        ext_caps: &[&str],
+        read_timeout: Option<std::time::Duration>,
+        allow_older_n1: bool,
     ) -> Result<Self, ProtoError> {
         validate_ipc_socket_path(socket_path)?;
         #[cfg(unix)]
@@ -593,8 +631,24 @@ impl LocalRpcClient {
                 .open(socket_path)
                 .map_err(|e| ProtoError::Io(format!("connect {}: {e}", socket_path.display())))?
         };
+        #[cfg(unix)]
+        if let Some(timeout) = read_timeout {
+            stream
+                .set_read_timeout(Some(timeout))
+                .map_err(|e| ProtoError::Io(format!("set read timeout: {e}")))?;
+        }
+        #[cfg(not(unix))]
+        let _ = read_timeout;
+        let hello_min = if allow_older_n1 {
+            crate::ProtoVersion {
+                major: crate::ProtoVersion::CURRENT.major,
+                minor: crate::ProtoVersion::CURRENT.minor.saturating_sub(1),
+            }
+        } else {
+            crate::ProtoVersion::CURRENT
+        };
         let hello = crate::ClientHello {
-            min_ver: crate::ProtoVersion::CURRENT,
+            min_ver: hello_min,
             max_ver: crate::ProtoVersion::CURRENT,
             plane,
             client_nonce: fresh_client_nonce(),
@@ -651,7 +705,7 @@ impl LocalRpcClient {
         if !remainder.is_empty() {
             return Err(ProtoError::Codec("trailing bytes in ServerHello".into()));
         }
-        if server_hello.negotiated != crate::ProtoVersion::CURRENT {
+        if !negotiated_is_acceptable(server_hello.negotiated, allow_older_n1) {
             return Err(ProtoError::VersionMismatch {
                 peer: server_hello.negotiated,
                 local: crate::ProtoVersion::CURRENT,
@@ -908,6 +962,29 @@ impl LocalRpcClient {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn negotiated_is_acceptable_follows_the_n1_rule() {
+        let current = crate::ProtoVersion::CURRENT;
+        // The current version is always acceptable, strict or N-1.
+        assert!(negotiated_is_acceptable(current, false));
+        assert!(negotiated_is_acceptable(current, true));
+        let older = crate::ProtoVersion {
+            minor: current.minor.saturating_sub(1),
+            ..current
+        };
+        if older != current {
+            // Strict mode rejects one-older; N-1 mode accepts it.
+            assert!(!negotiated_is_acceptable(older, false));
+            assert!(negotiated_is_acceptable(older, true));
+        }
+        // A different major is never acceptable.
+        let other_major = crate::ProtoVersion {
+            major: current.major + 1,
+            ..current
+        };
+        assert!(!negotiated_is_acceptable(other_major, true));
+    }
 
     #[test]
     fn ipc_socket_path_validator_rejects_traversal_padding_and_invisibles() {
