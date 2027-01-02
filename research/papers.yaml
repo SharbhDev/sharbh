@@ -684,6 +684,31 @@
   relation: counterpoint
   sharbh_components: "srx-agent, srx-pty"
   summary: "This FSE 2026 study inspects over 3,800 bugs in Claude Code, Codex CLI, and Gemini CLI harness code."
+- id: 10.1007/s11416-026-00622-3
+  canonical_id: doi:10.1007/s11416-026-00622-3
+  channel: doi
+  title: "Securing LLM-based agents against cyberattacks: a comprehensive survey on attack techniques and defense strategies"
+  authors:
+    - Nyashadzashe Tamuka
+    - Topside Ehleketani Mathonsi
+    - Olwal Thomas Otieno
+    - Solly Maswikaneng
+    - Tonderai Muchenje
+    - Tshimangadzo Mavin Tshilongamulenzhe
+  published: 2026-05-07
+  venue: Journal of Computer Virology and Hacking Techniques
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1007/s11416-026-00622-3
+  pdf_url: null
+  doi: 10.1007/s11416-026-00622-3
+  domain: agents
+  subdomain: agent-security-survey
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-agent, srx-sandbox"
+  summary: This journal survey classifies cyberattack techniques against LLM-based agents and compares layered defense strategies.
 - id: 2602.05892v3
   canonical_id: arxiv:2602.05892
   channel: arxiv
@@ -2286,6 +2311,27 @@
   relation: validate
   sharbh_components: srx-kernel
   summary: HASE matches concurrent inference tasks to heterogeneous GPU nodes through real-time hardware telemetry to cut co-location interference and total makespan.
+- id: 10.1109/ojcs.2026.3664314
+  canonical_id: doi:10.1109/ojcs.2026.3664314
+  channel: doi
+  title: "MCP-Secure: A Runtime Access Control Layer for Privilege-Aware LLM Agent Tooling"
+  authors:
+    - Gamini Singh
+    - Vijay K. Madisetti
+  published: 2026-01-01
+  venue: IEEE Open Journal of the Computer Society
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/ojcs.2026.3664314
+  pdf_url: null
+  doi: 10.1109/ojcs.2026.3664314
+  domain: orchestration
+  subdomain: mcp-runtime-access-control
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-flow, srx-kernel"
+  summary: MCP-Secure inserts a host-side session state machine that enforces read-only defaults and approval-gated privilege elevation over MCP tool calls.
 - id: 10.18653/2026.aacl-long.44
   canonical_id: doi:10.18653/2026.aacl-long.44
   channel: doi
@@ -2979,6 +3025,28 @@
   relation: adopt
   sharbh_components: "srx-proto, srx-kit"
   summary: "Establishes information hiding: decompose modules around design decisions likely to change rather than execution order."
+- id: 10.1016/j.cose.2026.105263
+  canonical_id: doi:10.1016/j.cose.2026.105263
+  channel: doi
+  title: "TMLM: A taxonomy of type-driven lowering bugs in WebAssembly JIT compilers"
+  authors:
+    - Yuanzhi Huo
+    - Sicong You
+    - Bin Wu
+  published: 2027-01-01
+  venue: Computers & Security
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1016/j.cose.2026.105263
+  pdf_url: null
+  doi: 10.1016/j.cose.2026.105263
+  domain: security
+  subdomain: wasm-jit-lowering-bugs
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-sandbox, srx-wasm"
+  summary: TMLM categorizes type-driven lowering defects introduced when WebAssembly JIT compilers translate high-level Wasm types into machine code.
 - id: 2612.36688v1
   canonical_id: arxiv:2612.36688
   channel: arxiv
@@ -4749,6 +4817,28 @@
   relation: validate
   sharbh_components: "srx-verify, srx-supply"
   summary: "Mixed-methods ACM TOSEM study analyzing how unsafe Rust impacts FFI interoperation, encapsulation boundaries, and developer verification tooling."
+- id: 10.1145/3830454.3846593
+  canonical_id: doi:10.1145/3830454.3846593
+  channel: doi
+  title: Efficient Branch-and-Bound Testing and Verification of zkVMs
+  authors:
+    - Hideaki Takahashi
+    - Suman Jana
+    - Junfeng Yang
+  published: 2026-11-15
+  venue: Proceedings of the 2026 ACM SIGSAC Conference on Computer and Communications Security
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3830454.3846593
+  pdf_url: null
+  doi: 10.1145/3830454.3846593
+  domain: verification
+  subdomain: zkvm-constraint-soundness
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: srx-verify
+  summary: ZEBRA uses integer interval propagation and parallel branch-and-bound search to detect under- and over-constrained zkVM bugs.
 - id: 2610.41536v3
   canonical_id: arxiv:2610.41536
   channel: arxiv
@@ -6109,6 +6199,27 @@
   relation: counterpoint
   sharbh_components: srx-memory
   summary: This VLDB 2026 paper argues naive chunking and static extractors fail for stateful agents and builds event-entity VikingMem.
+- id: 10.1109/access.2026.3693560
+  canonical_id: doi:10.1109/access.2026.3693560
+  channel: doi
+  title: Temporal Dynamics of Memory Poisoning in Web3-Style LLM Agents
+  authors:
+    - Abbas Yazdinejad
+    - Hadis Karimipour
+  published: 2026-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2026.3693560
+  pdf_url: null
+  doi: 10.1109/access.2026.3693560
+  domain: memory
+  subdomain: memory-poisoning
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-memory, srx-kernel"
+  summary: "This study analyzes how poisoned long-term memories persist, accumulate, and trigger delayed malicious behavior across LLM agent trajectories."
 - id: 10.18653/2026.emnlp-main.2296
   canonical_id: doi:10.18653/2026.emnlp-main.2296
   channel: doi
@@ -7132,6 +7243,28 @@
   relation: validate
   sharbh_components: "srx-llm, srx-agent"
   summary: Precompiles function-call schemas into compact GPU-resident DFA tables and validates 2.02x average throughput gain with 100% schema-valid outputs.
+- id: 10.1145/3857371
+  canonical_id: doi:10.1145/3857371
+  channel: doi
+  title: "KVCompass: A Discovery Plane for Internet-Scale Prefix Cache Sharing in LLM Serving"
+  authors:
+    - Shiyi Ling
+    - Fei Fang
+    - Chen Qian
+  published: 2026-11-30
+  venue: Proceedings of the ACM on Measurement and Analysis of Computing Systems
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3857371
+  pdf_url: null
+  doi: 10.1145/3857371
+  domain: decoding
+  subdomain: prefix-cache-sharing
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-llm, srx-agent"
+  summary: "KVCompass replicates minimal perfect hash indexes for Internet-scale LLM prefix cache discovery, exposing cross-region sharing mechanics."
 - id: 2611.25363v1
   canonical_id: arxiv:2611.25363
   channel: arxiv
@@ -8664,6 +8797,26 @@
   relation: threat
   sharbh_components: "srx-collab, srx-mesh"
   summary: "This JPDC 2026 survey reviews fifty years of Byzantine fault-tolerant consensus design, message costs, and dynamic adversary limits."
+- id: 10.3390/automation7060194
+  canonical_id: doi:10.3390/automation7060194
+  channel: doi
+  title: Byzantine-Resilient Zero-Trust Authorization for Edge Internet of Things with Blockchain-Verifiable Audit Checkpoints
+  authors:
+    - Hani Al-Balasmeh
+  published: 2026-11-21
+  venue: Automation
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.3390/automation7060194
+  pdf_url: null
+  doi: 10.3390/automation7060194
+  domain: crdt
+  subdomain: byzantine-authorization
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-collab, srx-proto"
+  summary: BCR-ZT combines zero-trust authorization with Byzantine-resilient verifiable audit checkpoints for distributed edge peers.
 - id: 10.1145/3815789.3827958
   canonical_id: doi:10.1145/3815789.3827958
   channel: doi
@@ -10108,6 +10261,28 @@
   relation: counterpoint
   sharbh_components: "srx-verify, VVAH"
   summary: This paper tests eight online adaptive fuzzing budget policies and finds all eight trail uniform allocation on triage.
+- id: 10.1145/3828523.3857072
+  canonical_id: doi:10.1145/3828523.3857072
+  channel: doi
+  title: "RunaSan: A Rust-Native Sanitizer for Precise and Context-Sensitive Sanitization"
+  authors:
+    - Jongyoon Kim
+    - Kyuwon Cho
+    - Hojoon Lee
+  published: 2026-11-15
+  venue: Proceedings of the 2026 ACM SIGOPS Annual Technical Conference
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3828523.3857072
+  pdf_url: null
+  doi: 10.1145/3828523.3857072
+  domain: fuzzing
+  subdomain: rust-memory-sanitization
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-verify, srx-sandbox"
+  summary: "RunaSan uses Rust MIR and language semantics for precise, context-sensitive memory sanitization with lower overhead than C-oriented tools."
 - id: 10.1145/3830454.3832621
   canonical_id: doi:10.1145/3830454.3832621
   channel: doi
@@ -11197,6 +11372,27 @@
   relation: validate
   sharbh_components: "srx-editor, srx-llm"
   summary: "Describes a unified inline code editing model replacing separate completion, nearby-edit, and long-distance-edit models with one session-aware predictor."
+- id: 10.3390/app162311625
+  canonical_id: doi:10.3390/app162311625
+  channel: doi
+  title: "Cross-Domain Attack Reachability and Minimum-Cost Hardening: Unifying Host Vulnerabilities and Tool-Using Agents"
+  authors:
+    - Justinas Janulevičius
+    - Antanas Čenys
+  published: 2026-11-24
+  venue: Applied Sciences
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.3390/app162311625
+  pdf_url: null
+  doi: 10.3390/app162311625
+  domain: editor
+  subdomain: cross-domain-attack-paths
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-editor, srx-agent, srx-sandbox"
+  summary: This paper unifies host vulnerabilities and indirect prompt injection inside one monotone state-transition reachability model.
 - id: 2611.24216v1
   canonical_id: arxiv:2611.24216
   channel: arxiv
@@ -13291,6 +13487,30 @@
   relation: threat
   sharbh_components: "srx-pty, srx-sandbox"
   summary: "This EMNLP 2026 Findings paper introduces AdvCLI, a multi-host MITRE ATT&CK benchmark with 140 tasks and deterministic OS-state verifiers for CLI agents."
+- id: 10.18653/v1/2026.acl-long.1515
+  canonical_id: doi:10.18653/v1/2026.acl-long.1515
+  channel: doi
+  title: A Multi-Agent Framework for High-Interaction Terminal Simulation
+  authors:
+    - Kai Wei
+    - Yuwen Cui
+    - Kehan Shen
+    - Hua Wei
+    - Guangjing Wang
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1515
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1515
+  domain: terminal
+  subdomain: terminal-prompt-injection
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-pty, srx-agent"
+  summary: MANTIS combines filter-based command routing and pruned file-system history to harden interactive terminal simulation against drift and prompt injection.
 - id: 10.18653/v1/2026.findings-acl.1497
   canonical_id: doi:10.18653/v1/2026.findings-acl.1497
   channel: doi
@@ -14389,6 +14609,28 @@
   relation: counterpoint
   sharbh_components: srx-relay
   summary: IEEE/IFIP NOMS 2026 compares DPDK kernel bypass against OS GSO/GRO offload across multiple user-space QUIC stacks.
+- id: 10.1007/s10207-026-01258-6
+  canonical_id: doi:10.1007/s10207-026-01258-6
+  channel: doi
+  title: "QUIC-er Races: HTTP/3 won’t save you from TOCTOU vulnerabilities"
+  authors:
+    - Mohammad Amin Nasiri
+    - Efstratios Chatzoglou
+    - Georgios Kambourakis
+  published: 2026-04-24
+  venue: International Journal of Information Security
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1007/s10207-026-01258-6
+  pdf_url: null
+  doi: 10.1007/s10207-026-01258-6
+  domain: transport
+  subdomain: http3-toctou-races
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-proto, srxd"
+  summary: This study shows that HTTP/3 and QUIC independent streams do not eliminate application-layer TOCTOU race conditions.
 - id: 10.1145/3786293
   canonical_id: doi:10.1145/3786293
   channel: doi
@@ -15350,6 +15592,28 @@
   relation: threat
   sharbh_components: "srx-voice, srx-onnx"
   summary: This paper exposes mid-session voice spoof and audio injection risks and proposes Proof of Authorized Human Interaction for consequential spoken actions.
+- id: 10.60097/acig/220237
+  canonical_id: doi:10.60097/acig/220237
+  channel: doi
+  title: Evaluating and Defending against Adversarial Threats in Multimodal AI
+  authors:
+    - Mateusz Kowalczyk
+    - Joanna Kołodziej
+    - Mateusz Krzysztoń
+  published: 2026-08-12
+  venue: Applied Cybersecurity & Internet Governance
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.60097/acig/220237
+  pdf_url: null
+  doi: 10.60097/acig/220237
+  domain: voice
+  subdomain: multimodal-adversarial-threats
+  trust_tier: T1
+  grade_confidence: high
+  relation: threat
+  sharbh_components: "srx-voice, srx-sandbox"
+  summary: "This survey maps cross-modal alignment failures, adversarial threats, and proactive defenses across text, image, audio, depth, and thermal AI systems."
 - id: 2608.10405v1
   canonical_id: arxiv:2608.10405
   channel: arxiv

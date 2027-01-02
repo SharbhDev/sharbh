@@ -1317,3 +1317,5 @@ pub trait ForgeProvider: Send + Sync + 'static {
 | [`10.1145/3795866.3844471`](https://doi.org/10.1145/3795866.3844471) | `validate` | [decoding](../research/decoding.md) | ExoMem runs 72B models on 64 GB unified memory; back `srx-llm` caches with OS-reclaimable maps. |
 | [`10.1145/3845995`](https://doi.org/10.1145/3845995) | `baseline` | [agents](../research/agents.md) | 66-system repair survey requires aligned protocols; pin metric, model, and pass@k in `srx-agent` evals. |
 | [`10.18653/v1/2026.findings-acl.1916`](https://doi.org/10.18653/v1/2026.findings-acl.1916) | `baseline` | [decoding](../research/decoding.md) | System-aware KV survey splits temporal, spatial, and structural axes; track all three in `srx-llm`. |
+| [`10.1007/s11416-026-00622-3`](https://doi.org/10.1007/s11416-026-00622-3) | `threat` | [agents](../research/agents.md) | Agent cyberattack survey requires layered defense; pair Cedar gates, isolation, and logs in `srx-agent`. |
+| [`10.1145/3857371`](https://doi.org/10.1145/3857371) | `threat` | [decoding](../research/decoding.md) | KVCompass shares prefix cache indexes globally; scope `srx-llm` cache keys by tenant and workspace ID. |

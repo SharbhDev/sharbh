@@ -1086,3 +1086,4 @@ Desktop v1 hosts the persistent `srx-mesh` worker binary inside `crates/srx-coll
 | [`10.1145/3721473.3722144`](https://doi.org/10.1145/3721473.3722144) | `adopt` | [crdt](../research/crdt.md) | P2P CRDT state merge removes central lock bottlenecks; keep `srx-relay` limited to discovery and relay fallback. |
 | [`10.1145/3832138`](https://doi.org/10.1145/3832138) | `validate` | [crdt](../research/crdt.md) | SemantiX AppGraphs catch visibility mismatches; verify `srx-collab` compositions before store swaps. |
 | [`10.1016/j.iot.2026.101960`](https://doi.org/10.1016/j.iot.2026.101960) | `baseline` | [crdt](../research/crdt.md) | Zenoh unifies pub/sub, query, and storage primitives; baseline `srx-collab` sync semantics against it. |
+| [`10.3390/automation7060194`](https://doi.org/10.3390/automation7060194) | `threat` | [crdt](../research/crdt.md) | BCR-ZT counters Byzantine edge peers; anchor `srx-collab` auth deltas to signed audit checkpoints. |
