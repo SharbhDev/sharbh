@@ -311,7 +311,7 @@ fn resolve_checked_state_dir(override_dir: Option<PathBuf>) -> Result<PathBuf, S
     if let Some(dir) = &override_dir {
         let raw = dir.to_string_lossy();
         if raw.trim().is_empty()
-            || raw.starts_with('-')
+            || raw.trim_start().starts_with('-')
             || raw.chars().any(crate::audit::is_unsafe_path_char)
             || dir.components().any(|c| match c {
                 std::path::Component::ParentDir => true,
@@ -425,7 +425,7 @@ fn validate_persisted_state(state: &PersistedProximityState) -> Result<(), Strin
         if !is_nonzero_hex_64(&peer.node_id_hex) {
             return Err("persisted paired peer has invalid node_id_hex".to_owned());
         }
-        if peer.label.is_empty()
+        if peer.label.trim().is_empty()
             || peer.label.len() > 128
             || peer.label.chars().any(crate::audit::is_unsafe_path_char)
         {
@@ -610,7 +610,7 @@ struct DaemonPairRespDto {
 impl From<DaemonStatusDto> for StatusView {
     fn from(dto: DaemonStatusDto) -> Self {
         let cleaned_disclosure = sanitize_single_line_text(&dto.disclosure);
-        let disclosure = if cleaned_disclosure.is_empty() {
+        let disclosure = if cleaned_disclosure.trim().is_empty() {
             PROXIMITY_DISCLOSURE.to_owned()
         } else {
             cleaned_disclosure
@@ -648,11 +648,13 @@ impl From<DaemonStatusDto> for StatusView {
         );
         let session_id = dto.session_id.and_then(|raw| {
             let cleaned = sanitize_single_line_text(&raw);
-            (!cleaned.is_empty()).then_some(cleaned)
+            let trimmed = cleaned.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
         });
         let badge = dto.badge.and_then(|raw| {
             let cleaned = sanitize_single_line_text(&raw);
-            (!cleaned.is_empty()).then_some(cleaned)
+            let trimmed = cleaned.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
         });
         Self {
             active: true,
@@ -1842,5 +1844,44 @@ mod daemon_rpc_tests {
                 "expected resolve_checked_state_dir rejection for {bad_dir:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_padded_dash_state_dir_and_whitespace_only_peer_or_daemon_fields() {
+        for bad_dir in ["  -state", "\t--bad"] {
+            assert!(
+                resolve_checked_state_dir(Some(PathBuf::from(bad_dir))).is_err(),
+                "expected padded dash rejection for {bad_dir:?}"
+            );
+        }
+
+        let bad_peer_state = PersistedProximityState {
+            paired_peers: vec![PairedPeerRecord {
+                node_id_hex: "ab".repeat(32),
+                label: "   ".to_owned(),
+            }],
+            ..PersistedProximityState::default()
+        };
+        assert!(validate_persisted_state(&bad_peer_state).is_err());
+
+        let status = StatusView::from(DaemonStatusDto {
+            active: true,
+            posture: ProximityPosture::PairedTeamDtn,
+            session_id: Some("   ".to_owned()),
+            remaining_ttl_secs: 60,
+            queued_payloads: 0,
+            queued_bytes: 0,
+            transport_mode: Some("gatt".to_owned()),
+            spool_queued: 0,
+            spool_control: 0,
+            spool_bulk: 0,
+            spool_tombstones: 0,
+            badge: Some("   ".to_owned()),
+            disclosure: "   ".to_owned(),
+        });
+        assert!(status.active);
+        assert_eq!(status.session_id, None);
+        assert_eq!(status.badge, None);
+        assert_eq!(status.disclosure, PROXIMITY_DISCLOSURE);
     }
 }
