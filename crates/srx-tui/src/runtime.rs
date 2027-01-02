@@ -202,6 +202,17 @@ fn newest_repo_chat(
     .map(|row| row.session_id.clone())
 }
 
+/// Returns the mode for a stored chat that the app takes up. A read-only stored mode
+/// counts. A mode that the user selected before the first message stays, so a stored
+/// `Build` cannot undo a selected `Plan`.
+fn mode_of_resumed_chat(selected: &str, stored: String) -> String {
+    if stored == "Plan" || stored == "Explore" {
+        stored
+    } else {
+        selected.to_owned()
+    }
+}
+
 fn start_live_chat(
     app: &mut TuiApp,
     bridge: &DaemonBridge,
@@ -209,14 +220,31 @@ fn start_live_chat(
     prompt: &str,
 ) {
     let repo_id = canonical_tui_repo_id(workspace_root);
+    let mut taken_up = None;
     let session_id = match app.active_chat_session_id.clone() {
         Some(selected) => selected,
         None => match bridge.list_chat_sessions() {
-            Ok(rows) => newest_repo_chat(&rows, repo_id.as_deref()).unwrap_or_default(),
+            Ok(rows) => {
+                let id = newest_repo_chat(&rows, repo_id.as_deref()).unwrap_or_default();
+                taken_up = rows.into_iter().find(|row| row.session_id == id);
+                id
+            }
             Err(_) => String::new(),
         },
     };
     if !session_id.is_empty() {
+        // The app takes up a stored chat, for example after a restart. Use its stored mode
+        // one time. Later the mode of the app counts, because the user can change it.
+        if let Some(row) = taken_up {
+            let Some(stored) = canonical_session_agent_mode(row.agent_mode.trim()) else {
+                app.composer.buffer = prompt.to_owned();
+                app.push_chat_line(
+                    "[mode] Cannot read the mode of this chat. Set it with /agent, then send again (message kept in the composer).",
+                );
+                return;
+            };
+            app.active_mode = mode_of_resumed_chat(&app.active_mode, stored);
+        }
         app.active_chat_session_id = Some(session_id.clone());
     }
     // Record stream.txt and events.jsonl identity now, so the poll shows only this
@@ -14898,6 +14926,15 @@ mod sublime_runtime_tests {
         // A notice stays one line.
         app.push_chat_line("a\nb");
         assert_eq!(app.chat_lines[1], "a b");
+    }
+
+    #[test]
+    fn a_resumed_chat_is_never_less_strict_than_its_stored_or_selected_mode() {
+        let mode = |selected: &str, stored: &str| mode_of_resumed_chat(selected, stored.to_owned());
+        assert_eq!(mode("Build", "Plan"), "Plan");
+        assert_eq!(mode("Build", "Explore"), "Explore");
+        assert_eq!(mode("Plan", "Build"), "Plan");
+        assert_eq!(mode("Build", "Build"), "Build");
     }
 
     #[test]
