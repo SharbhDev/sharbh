@@ -481,7 +481,7 @@ pub fn is_valid_skill_slug(slug: &str) -> bool {
 
 fn extract_skill_summary(skill_file: &std::path::Path) -> String {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open(skill_file) else {
+    let Ok(file) = srx_sys::open_regular_read_nofollow(skill_file) else {
         return "Workspace skill".to_owned();
     };
     let mut buf = Vec::new();
@@ -1833,5 +1833,36 @@ mod tests {
         assert_eq!(hits[0].1, "Review a PR");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hardening_extract_skill_summary_rejects_symlink_and_reads_large_prefix() -> Result<(), String>
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-skill-summary-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+
+        let large = dir.join("SKILL.md");
+        let mut content = String::from("---\ndescription: Large skill prefix\n---\n");
+        content.push_str(&"x".repeat((MAX_SKILL_HEADER_BYTES as usize) + 512));
+        std::fs::write(&large, &content).map_err(|e| format!("write {}: {e}", large.display()))?;
+        assert_eq!(extract_skill_summary(&large), "Large skill prefix");
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-SKILL.md");
+            std::os::unix::fs::symlink(&large, &link)
+                .map_err(|e| format!("symlink {}: {e}", link.display()))?;
+            assert_eq!(extract_skill_summary(&link), "Workspace skill");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

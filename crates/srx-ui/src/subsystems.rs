@@ -1658,35 +1658,28 @@ fn read_regular_task_manifest_capped(
     path: &std::path::Path,
 ) -> Result<Option<String>, SurfaceError> {
     use std::io::Read;
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(SurfaceError::Platform(format!(
-                "failed to stat task manifest {}: {err}",
-                path.display()
-            )));
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SurfaceError::Platform(format!(
-            "refusing non-regular task manifest: {}",
+    let Some(file) = srx_sys::open_regular_read_nofollow_if_exists(path).map_err(|err| {
+        SurfaceError::Platform(format!(
+            "failed to open task manifest {}: {err}",
             path.display()
-        )));
-    }
+        ))
+    })?
+    else {
+        return Ok(None);
+    };
     let cap = srx_kernel::MAX_TASKS_MANIFEST_BYTES as u64;
-    if meta.len() > cap {
+    let fmeta = file.metadata().map_err(|err| {
+        SurfaceError::Platform(format!(
+            "failed to stat task manifest {}: {err}",
+            path.display()
+        ))
+    })?;
+    if fmeta.len() > cap {
         return Err(SurfaceError::Platform(format!(
             "task manifest exceeds {cap} bytes: {}",
             path.display()
         )));
     }
-    let file = std::fs::File::open(path).map_err(|err| {
-        SurfaceError::Platform(format!(
-            "failed to open task manifest {}: {err}",
-            path.display()
-        ))
-    })?;
     let mut buf = Vec::new();
     file.take(cap.saturating_add(1))
         .read_to_end(&mut buf)
@@ -3010,6 +3003,50 @@ group = "build"
         assert!(has_ok);
         assert!(!has_huge);
         assert!(!has_link);
+        Ok(())
+    }
+
+    #[test]
+    fn hardening_task_manifest_rejects_symlink_and_oversized_file() -> Result<(), String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-task-manifest-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+
+        let missing = dir.join("missing.toml");
+        let missing_res =
+            super::read_regular_task_manifest_capped(&missing).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(missing_res, None);
+
+        let oversized = dir.join("tasks.toml");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&oversized)
+            .map_err(|e| format!("create {}: {e}", oversized.display()))?;
+        file.set_len(srx_kernel::MAX_TASKS_MANIFEST_BYTES as u64 + 1)
+            .map_err(|e| format!("set_len {}: {e}", oversized.display()))?;
+        drop(file);
+        assert!(super::read_regular_task_manifest_capped(&oversized).is_err());
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.toml");
+            let link = dir.join("link.toml");
+            std::fs::write(&target, "version = 1\ntasks = []\n")
+                .map_err(|e| format!("write {}: {e}", target.display()))?;
+            std::os::unix::fs::symlink(&target, &link)
+                .map_err(|e| format!("symlink {}: {e}", link.display()))?;
+            assert!(super::read_regular_task_manifest_capped(&link).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

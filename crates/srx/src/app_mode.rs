@@ -9,8 +9,7 @@ use srx_kit::chat_dag::{
 };
 use srx_kit::hooks::{LinearFallbackRedactor, NoopTelemetrySink, StaticClock};
 use srx_tui::TuiAppMode;
-use std::fs;
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -156,34 +155,8 @@ fn detect_graphical_host() -> bool {
 }
 
 fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "offline chat path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    if meta.len() > max_bytes {
-        return Err(format!(
-            "offline chat file '{}' exceeds {} B cap",
-            path.display(),
-            max_bytes
-        ));
-    }
-    let file =
-        fs::File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
+    let buf = srx_sys::read_regular_file_capped(path, max_bytes, "offline chat file")
         .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(format!(
-            "offline chat file '{}' grew past {} B cap",
-            path.display(),
-            max_bytes
-        ));
-    }
     String::from_utf8(buf).map_err(|e| {
         format!(
             "offline chat file '{}' is not valid UTF-8: {e}",
@@ -513,6 +486,7 @@ pub fn run_app_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn validates_loopback_origin_and_posture_badges() {
@@ -604,5 +578,44 @@ mod tests {
             false,
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn hardening_offline_chat_rejects_symlink_and_oversized_file() -> Result<(), String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-app-chat-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+
+        let oversized = dir.join("huge.md");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&oversized)
+            .map_err(|e| format!("create {}: {e}", oversized.display()))?;
+        file.set_len(MAX_OFFLINE_CHAT_FILE_BYTES + 1)
+            .map_err(|e| format!("set_len {}: {e}", oversized.display()))?;
+        drop(file);
+        assert!(load_offline_chat_dag(Some(&oversized), "/tmp/repo").is_err());
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.md");
+            let link = dir.join("link.md");
+            fs::write(&target, "# Hello\n")
+                .map_err(|e| format!("write {}: {e}", target.display()))?;
+            std::os::unix::fs::symlink(&target, &link)
+                .map_err(|e| format!("symlink {}: {e}", link.display()))?;
+            assert!(load_offline_chat_dag(Some(&link), "/tmp/repo").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
