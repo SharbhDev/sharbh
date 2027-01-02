@@ -7727,18 +7727,16 @@ fn top_bar_hover_reveals_full_bar_and_pin_toggle_persists_stay() {
     assert!(vcx.debug_bounds("titlebar").is_none());
     let center_before = must_some(vcx.debug_bounds("center-stage"), "center-stage resting");
 
-    // Turn-0 starter chips render as icon-only buttons with non-zero bounds.
+    // Redundant center starter buttons stay removed; those actions live in the top bar.
     for sel in [
         "thread-starter-files",
         "thread-starter-terminal",
         "thread-starter-diff",
         "thread-starter-ide",
     ] {
-        let b = must_some(vcx.debug_bounds(sel), sel);
         assert!(
-            f32::from(b.size.width) >= 24.0 && f32::from(b.size.height) >= 24.0,
-            "{sel} starter icon too small: {:?}",
-            b.size
+            vcx.debug_bounds(sel).is_none(),
+            "expected redundant center starter {sel} to be absent"
         );
     }
 
@@ -7751,8 +7749,11 @@ fn top_bar_hover_reveals_full_bar_and_pin_toggle_persists_stay() {
     assert!(vcx.refresh().is_ok());
     assert!(vcx.debug_bounds("titlebar").is_some());
     for sel in [
-        "btn-titlebar-pin-top-bar",
+        "top-bar-toggle-files",
+        "top-bar-toggle-diff",
         "top-bar-toggle-terminal",
+        "btn-mode-ide",
+        "btn-titlebar-pin-top-bar",
         "btn-settings-toggle",
         "canvas-anchor-posture",
         "canvas-anchor-palette",

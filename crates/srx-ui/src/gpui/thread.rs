@@ -951,7 +951,6 @@ pub fn render_thread_stage(
     let dm = view.effective_density_metrics();
     let pad = dm.card_pad_px as f32;
     let gap = dm.section_gap_px as f32;
-    let item_gap = dm.item_gap_px as f32;
     let kiosk = view.shell.is_kiosk_tv();
     let live = view.shell.live_state();
     let pending = live
@@ -1623,72 +1622,6 @@ pub fn render_thread_stage(
                 })
                 .when(!is_empty_thread, |el| el.child(feed)),
         )
-        .when(view.turn_zero_starter_chips_visible() && !kiosk, |el| {
-            let mut starter_row = div()
-                .w_full()
-                .max_w(px(760.0))
-                .mx_auto()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(px(item_gap));
-            for (id, icon_id, title, detail, action) in [
-                (
-                    "thread-starter-files",
-                    "folder-open",
-                    "Browse Files",
-                    "Open the workspace file browser in the left sidebar.",
-                    "files",
-                ),
-                (
-                    "thread-starter-terminal",
-                    "terminal",
-                    "Open Terminal",
-                    "Open an interactive shell terminal drawer.",
-                    "terminal",
-                ),
-                (
-                    "thread-starter-diff",
-                    "file-diff",
-                    "Review Diff",
-                    "Inspect Git changes and review hunks in the right panel.",
-                    "diff",
-                ),
-                (
-                    "thread-starter-ide",
-                    "columns",
-                    "Switch to IDE",
-                    "Switch to the full IDE layout with editor, rail, and inspector.",
-                    "ide",
-                ),
-            ] {
-                starter_row = starter_row.child(
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.to_owned())
-                        .w(px(36.0))
-                        .h(px(34.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(chip_r.max(8.0)))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .border_1()
-                        .border_color(rgba8(border))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .tooltip(hover_tooltip(title, detail, chrome, border))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run_starter_chip_action(action);
-                            cx.notify();
-                        }))
-                        .child(icon(icon_id, 15.0, chrome.fg_secondary)),
-                );
-            }
-            el.child(starter_row)
-        })
         .when(!kiosk && view.oc.active_session_id.is_some(), |el| {
             let mut bar = div()
                 .id("thread-oc-session-bar")
