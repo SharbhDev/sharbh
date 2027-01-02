@@ -1805,6 +1805,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Ships outliner completion nav, page history, shift-click pin, TUI empty-enter outdent, and web journals stream (6bb2888a8), wires live multi-pane split editor groups (c5599b9b8), drag-to-select, Cmd/Ctrl+Click go-to-definition, middle-click tab close (b4ec7f21e), Zed font zoom and tab cycling (3895e347f), icon-first revealed bars with transient status toast (0e50e2db8), routes serve CloudProxy through scoped srx-proxy (1514569fa), adds native starcoder, bloom, and jais GGUF support (8ca9e1deb), and scopes -c to workspace with read-only plugin DB (3b451fe13).",
         local_cmd: "cargo test -p srx-ui --lib",
     },
+    Act1ProofAnchor {
+        title: "656 Verified Research Papers (444 PR / 776 Claims), Wave 44 Push (200 Games) & Wave 45 Cyber Flip (204), HAVO H0->H1 Closed",
+        commit_ref: "916071b58",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 baseline DOIs to reach 656 verified research papers (444 peer-reviewed, 776 claims, >=51 papers per domain; 916071b58, 17b3a798f), ships Wave 44 Push 200-game quartet and Wave 45 Cyber Flip Kata 51 (204 games, 50k SLOC cap; 2daf275cd, 6646d0394), closes HAVO H0->H1 exit gate and links accepted Prangri ADR-0021 xr_peer_v1 (1884661e6, 82ebd3550), and bumps mandrh to K42 (b1d59a479) and prangri to M43 (18a48f959).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "Prangri shadcn Kit Wave 2 (108/108), RSCode Phase 3 Explorer & Zed/Sublime/Outliner Upgrades",
+        commit_ref: "b80603e85",
+        anchor_rel: "crates/srx-kit/src/lib.rs",
+        boundary: "Ports Prangri b1326e80 shadcn kit chrome, nav, and chat composite models to 108/108 parity in srx-kit (b80603e85, 0b08dfcd0), adds RSCode Phase 3 Activity Bar, virtualized Explorer tree, and inline file CRUD (7ae7bdfe5), wires Zed-native right-click context menus and clickable breadcrumbs (1baf1cc89), Sublime search-as-you-type and Alt+Enter Find All (54655689b), live /diff slash command and GPUI stage/chrome presenters (968284c12, a3d94f83f), outliner all-pages, fold-all, split reference sidebar, and mobile history (8d8a3fda5), and system dark mode with vibrancy and autohide chrome (20d19b084).",
+        local_cmd: "cargo test -p srx-kit --lib",
+    },
+    Act1ProofAnchor {
+        title: "App-Control MCP Workspace/Fork/Machine Tools, v1.2 Offline Usage Rollups & Real Chromium FD 3/4 CDP",
+        commit_ref: "e507232ea",
+        anchor_rel: "crates/srx-mcp/src/lib.rs",
+        boundary: "Exposes workspace read, worktree status, session fork, background tasks, and machine list app-control MCP tools with live E2E coverage (e507232ea, 821a89ee5), ships v1.2 opt-in Gemini CLI and OpenCode offline usage rollup adapters with host_usage_rollup.updated SSE v2, srx auth usage, and srx doctor --json diagnostics (02a843003, 42417f175, d2baf1f67, 03e2d81bb), adds --btw headless side-question flag (32e936a24), publishes /schema/t3.json and thread lifecycle aliases (feb3b35a6, 69a6e3f6d), and wires real Chromium FD 3/4 CDP pipe (fd5d08c9f).",
+        local_cmd: "cargo test -p srx-mcp --lib",
+    },
+    Act1ProofAnchor {
+        title: "Layer 0 apps/sutrh Wave 2B, 23 Track A VER-SURF CI Suites, StderrRingBuffer & baichuan/mpt/refact GGUF",
+        commit_ref: "756f62340",
+        anchor_rel: "crates/srx-llm/src/lib.rs",
+        boundary: "Path-links Layer 0 chat engine from apps/sutrh and isolates pure vcs, debug, and index EngineClock seams completing Wave 2 (756f62340, 6ff6997cb, 6eaafa714, 425a57919, c0f9a0196), runs 23 Track A VER-SURF suites in CI (6c6afa714), wires StderrRingBuffer and reap records across ACP, DAP, LSP, and MCP (38bbf284c), adds native baichuan, mpt, and refact GGUF support (e56cbef1e), sends RFC 8707 OAuth resource indicators with proxy HMAC hardening (6a28a932d), and adds clean-room design/grounding.md RFC (2d5ea0b1a).",
+        local_cmd: "cargo test -p srx-llm --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1851,7 +1879,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 256);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 260);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2170,6 +2198,10 @@ mod tests {
             "0x0383",
             "/workspace workbench RBAC",
             "starcoder, bloom, and jais",
+            "656 verified research papers",
+            "108/108 parity",
+            "host_usage_rollup.updated",
+            "baichuan, mpt, and refact",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
