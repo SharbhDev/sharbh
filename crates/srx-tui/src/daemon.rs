@@ -2509,6 +2509,7 @@ impl DaemonBridge {
             topics: vec![
                 "quota.updated".to_owned(),
                 srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+                srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
             ],
         })
         .map_err(|e| e.to_string())?;

@@ -13867,6 +13867,22 @@ pub(crate) fn extract_host_discovery_updated_epoch(
         .max()
 }
 
+/// Extracts the highest `rollup_epoch` from drained `host_usage_rollup.updated` push frames.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn extract_host_usage_rollup_updated_epoch(
+    events: &[srx_proto::DaemonEventFrame],
+) -> Option<u64> {
+    events
+        .iter()
+        .filter(|ev| ev.topic == srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC)
+        .filter_map(|ev| {
+            serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                .ok()
+                .and_then(|v| v.get("rollup_epoch").and_then(serde_json::Value::as_u64))
+        })
+        .max()
+}
+
 #[cfg(test)]
 mod browser_add_to_chat_tests {
     use super::*;
@@ -14264,6 +14280,33 @@ mod browser_add_to_chat_tests {
         ];
         assert_eq!(extract_host_discovery_updated_epoch(&frames), Some(7));
         assert_eq!(extract_host_discovery_updated_epoch(&frames[..1]), None);
+
+        let rollup_frames = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 1,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":2,"files_tracked":1,"provider_count":1}"#
+                        .to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 2,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":6,"files_tracked":3,"provider_count":2}"#
+                        .to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 3,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json: "bad-json".to_owned(),
+            },
+        ];
+        assert_eq!(
+            extract_host_usage_rollup_updated_epoch(&rollup_frames),
+            Some(6)
+        );
+        assert_eq!(extract_host_usage_rollup_updated_epoch(&frames[..1]), None);
     }
 
     #[test]

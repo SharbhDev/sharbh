@@ -190,6 +190,21 @@ pub(crate) fn extract_host_discovery_updated_epoch(
         .max()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn extract_host_usage_rollup_updated_epoch(
+    events: &[srx_proto::DaemonEventFrame],
+) -> Option<u64> {
+    events
+        .iter()
+        .filter(|ev| ev.topic == srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC)
+        .filter_map(|ev| {
+            serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                .ok()
+                .and_then(|v| v.get("rollup_epoch").and_then(serde_json::Value::as_u64))
+        })
+        .max()
+}
+
 impl SharbhDesktopView {
     /// Dispatches a blocking daemon RPC onto the bounded background IPC worker thread.
     pub(crate) fn dispatch_bg_ipc<F>(&self, work: F) -> bool
@@ -971,6 +986,31 @@ mod tests {
         assert_eq!(extract_host_discovery_updated_epoch(&events), Some(9));
         assert_eq!(extract_host_discovery_updated_epoch(&events[..1]), None);
         assert_eq!(extract_host_discovery_updated_epoch(&[]), None);
+
+        let rollup_events = vec![
+            srx_proto::DaemonEventFrame {
+                seq: 1,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":4,"files_tracked":2,"provider_count":1}"#
+                        .to_owned(),
+            },
+            srx_proto::DaemonEventFrame {
+                seq: 2,
+                topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+                payload_json:
+                    r#"{"enabled":true,"rollup_epoch":11,"files_tracked":5,"provider_count":3}"#
+                        .to_owned(),
+            },
+        ];
+        assert_eq!(
+            super::extract_host_usage_rollup_updated_epoch(&rollup_events),
+            Some(11)
+        );
+        assert_eq!(
+            super::extract_host_usage_rollup_updated_epoch(&events[..1]),
+            None
+        );
     }
 
     #[test]

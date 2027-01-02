@@ -384,6 +384,11 @@ const MAX_SSE_V2_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_MOBILE_MEDIA_BLOB_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_SVG_VALIDATE_BYTES: u64 = 1024 * 1024;
 
+fn is_kiosk_blocked_sse_topic(topic: &str) -> bool {
+    topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC
+        || topic == srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC
+}
+
 fn is_valid_sse_v2_topic(topic: &str) -> bool {
     !topic.is_empty()
         && topic.len() <= MAX_SSE_V2_TOPIC_BYTES
@@ -4160,7 +4165,7 @@ async fn handle_sse_v2_with_keepalive(
     for ev in backlog {
         if !is_valid_sse_v2_topic(&ev.topic)
             || ev.payload_json.len() > MAX_SSE_V2_PAYLOAD_BYTES
-            || (is_kiosk_stream && ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
+            || (is_kiosk_stream && is_kiosk_blocked_sse_topic(&ev.topic))
         {
             continue;
         }
@@ -4195,7 +4200,7 @@ async fn handle_sse_v2_with_keepalive(
                         }
                         if !is_valid_sse_v2_topic(&ev.topic)
                             || ev.payload_json.len() > MAX_SSE_V2_PAYLOAD_BYTES
-                            || (is_kiosk_stream && ev.topic == srx_proto::HOST_DISCOVERY_EVENT_TOPIC)
+                            || (is_kiosk_stream && is_kiosk_blocked_sse_topic(&ev.topic))
                         {
                             continue;
                         }
@@ -9518,6 +9523,16 @@ mod opencode_tests {
             });
         }
         assert!(is_valid_sse_v2_topic("chat.node"));
+        assert!(is_valid_sse_v2_topic(
+            srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC
+        ));
+        assert!(is_kiosk_blocked_sse_topic(
+            srx_proto::HOST_DISCOVERY_EVENT_TOPIC
+        ));
+        assert!(is_kiosk_blocked_sse_topic(
+            srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC
+        ));
+        assert!(!is_kiosk_blocked_sse_topic("approval"));
         broker.publish(DaemonEventFrame {
             seq: 2,
             topic: "chat.node".to_owned(),

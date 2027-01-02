@@ -13,9 +13,10 @@ use srx_kernel::{
 use srx_proto::{
     ConfigExplainEntry, ConfigExplainReq, ConfigExplainResp, EXT_CAP_HOST_DISCOVERY_V1,
     EXT_CAP_HOST_USAGE_ROLLUP_V1, EffectiveConfigSource, EgressTier, HOST_DISCOVERY_EVENT_TOPIC,
-    HostDiscoveryDiagnostics, HostDiscoveryEventPayload, HostDiscoveryStatusReq,
-    HostDiscoveryStatusResp, HostUsageRollupReq, HostUsageRollupResp, MAX_DISCOVERY_PATH_ENTRIES,
-    ObservedState, PathHydrationMode, ProbeStage, SocketPlane,
+    HOST_USAGE_ROLLUP_EVENT_TOPIC, HostDiscoveryDiagnostics, HostDiscoveryEventPayload,
+    HostDiscoveryStatusReq, HostDiscoveryStatusResp, HostUsageRollupEventPayload,
+    HostUsageRollupReq, HostUsageRollupResp, MAX_DISCOVERY_PATH_ENTRIES, ObservedState,
+    PathHydrationMode, ProbeStage, SocketPlane,
 };
 use srx_sandbox_sys::{
     JailPlan, PortOwnerVerdict, listener_uid_for_addr, spawn_confined_process,
@@ -169,20 +170,33 @@ impl HostDiscoveryState {
             .providers
             .iter()
             .any(|p| p.source_kind == "codex_jsonl" && p.request_count > 0);
+        let has_gemini = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "gemini_json" && p.request_count > 0);
+        let has_opencode = resp
+            .providers
+            .iter()
+            .any(|p| p.source_kind == "opencode_json" && p.request_count > 0);
         let prev = self.current_snapshot();
         let mut next = (*prev).clone();
         let mut updated = false;
         for rec in &mut next.inventory.records {
             let target = match rec.handle_label.as_str() {
-                "host-cli:claude" => Some(has_claude),
-                "host-cli:codex" => Some(has_codex),
+                "host-cli:claude" => Some((has_claude, "local_session_jsonl")),
+                "host-cli:codex" => Some((has_codex, "local_session_jsonl")),
+                "host-cli:gemini" => Some((has_gemini, "local_session_json")),
+                "host-cli:opencode" => Some((has_opencode, "local_session_json")),
                 _ => None,
             };
-            if let Some(active) = target {
-                if active && rec.usage_source != "local_session_jsonl" {
-                    rec.usage_source = "local_session_jsonl".to_owned();
+            if let Some((active, source_tag)) = target {
+                if active && rec.usage_source != source_tag {
+                    rec.usage_source = source_tag.to_owned();
                     updated = true;
-                } else if !active && rec.usage_source == "local_session_jsonl" {
+                } else if !active
+                    && (rec.usage_source == "local_session_jsonl"
+                        || rec.usage_source == "local_session_json")
+                {
                     rec.usage_source = "none".to_owned();
                     updated = true;
                 }
@@ -683,6 +697,18 @@ fn emit_discovery_event(runtime: &DaemonRuntime, epoch: u64, stage: ProbeStage) 
     }
 }
 
+fn emit_usage_rollup_event(runtime: &DaemonRuntime, resp: &HostUsageRollupResp) {
+    let payload = HostUsageRollupEventPayload {
+        enabled: resp.enabled,
+        rollup_epoch: resp.rollup_epoch,
+        files_tracked: resp.files_tracked,
+        provider_count: u16::try_from(resp.providers.len()).unwrap_or(u16::MAX),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        runtime.publish_daemon_event(HOST_USAGE_ROLLUP_EVENT_TOPIC, json);
+    }
+}
+
 /// Runs async Phase 1A loopback probes (`<= 100 ms`) and emits `host_discovery.updated`.
 pub async fn run_phase1a_for_runtime(runtime: Arc<DaemonRuntime>) {
     let state = Arc::clone(&runtime.host_discovery);
@@ -799,11 +825,14 @@ pub async fn run_phase1a_for_runtime(runtime: Arc<DaemonRuntime>) {
     state.finish_refresh();
 
     if mdm.enabled && mdm.allow_account_probes && mdm.allow_session_usage_scan {
+        let prev_epoch = state.current_usage_rollup().rollup_epoch;
         let usage_state = Arc::clone(&state);
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = usage_state.refresh_usage_rollup_blocking();
-        })
-        .await;
+        if let Ok(resp) =
+            tokio::task::spawn_blocking(move || usage_state.refresh_usage_rollup_blocking()).await
+            && resp.rollup_epoch > prev_epoch
+        {
+            emit_usage_rollup_event(&runtime, &resp);
+        }
     }
 }
 
@@ -1016,13 +1045,22 @@ impl DaemonRuntime {
         }
         if req.force_rescan {
             if self.host_discovery.try_begin_usage_rescan(Instant::now()) {
-                return Ok(self.host_discovery.refresh_usage_rollup_blocking());
+                let prev_epoch = self.host_discovery.current_usage_rollup().rollup_epoch;
+                let resp = self.host_discovery.refresh_usage_rollup_blocking();
+                if resp.rollup_epoch > prev_epoch {
+                    emit_usage_rollup_event(self, &resp);
+                }
+                return Ok(resp);
             }
             return Ok((*self.host_discovery.current_usage_rollup()).clone());
         }
         let cached = self.host_discovery.current_usage_rollup();
         if cached.rollup_epoch == 0 {
-            return Ok(self.host_discovery.refresh_usage_rollup_blocking());
+            let resp = self.host_discovery.refresh_usage_rollup_blocking();
+            if resp.rollup_epoch > 0 {
+                emit_usage_rollup_event(self, &resp);
+            }
+            return Ok(resp);
         }
         Ok((*cached).clone())
     }
@@ -1282,6 +1320,30 @@ mod tests {
             .handle_host_usage_rollup(SocketPlane::Client, &HostUsageRollupReq::default())
             .map_err(|e| e.to_string())?;
         assert!(!udisabled.enabled);
+
+        let mut rx = rt.subscribe_daemon_events(0, &[HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned()]);
+        let ev_resp = HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 5,
+            files_tracked: 2,
+            ..HostUsageRollupResp::default()
+        };
+        emit_usage_rollup_event(&rt, &ev_resp);
+        let frame =
+            rx.1.try_recv()
+                .map_err(|e| format!("expected usage rollup event: {e}"))?;
+        assert_eq!(frame.topic, HOST_USAGE_ROLLUP_EVENT_TOPIC);
+        let parsed: HostUsageRollupEventPayload =
+            serde_json::from_str(&frame.payload_json).map_err(|e| e.to_string())?;
+        assert_eq!(
+            parsed,
+            HostUsageRollupEventPayload {
+                enabled: true,
+                rollup_epoch: 5,
+                files_tracked: 2,
+                provider_count: 0,
+            }
+        );
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
