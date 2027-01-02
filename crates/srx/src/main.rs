@@ -2837,13 +2837,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         },
         _ => None,
     };
-    if let Some(slug) = cli.theme.as_deref()
-        && ThemeRef::from_slug(slug).is_none()
-    {
-        let suggestion = closest_theme_slug(slug);
-        return Err(format!(
-            "Unknown theme slug '{slug}'. Did you mean '{suggestion}'?"
-        ));
+    if let Some(slug) = cli.theme.as_deref() {
+        validate_theme_slug(slug)?;
     }
     let theme_ctx = resolve_cli_theme(
         cli.theme.as_deref(),
@@ -4260,6 +4255,9 @@ fn cmd_app(
     web: bool,
     safe_mode: bool,
 ) -> Result<(), String> {
+    if let Some(ref t) = theme {
+        validate_theme_slug(t)?;
+    }
     let ws = match workspace {
         Some(p) => p,
         None => std::env::current_dir().map_err(|e| format!("failed to resolve cwd: {e}"))?,
@@ -4544,6 +4542,18 @@ fn cmd_swarm_slash(
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Rejects an unknown theme slug before any surface starts, with the same
+/// message and exit path as the global `--theme` flag.
+pub(crate) fn validate_theme_slug(slug: &str) -> Result<(), String> {
+    if ThemeRef::from_slug(slug).is_none() {
+        let suggestion = closest_theme_slug(slug);
+        return Err(format!(
+            "Unknown theme slug '{slug}'. Did you mean '{suggestion}'?"
+        ));
+    }
+    Ok(())
 }
 
 fn closest_theme_slug(query: &str) -> &'static str {
@@ -9559,6 +9569,33 @@ mod tests {
         assert_eq!(out.get("present").and_then(|v| v.as_bool()), Some(false));
         assert!(text.contains("srxd stopped"), "text: {text}");
         assert!(!text.contains("not responding"), "text: {text}");
+    }
+
+    #[test]
+    fn validate_theme_slug_accepts_every_catalog_theme() {
+        for theme_ref in ThemeRef::all_catalog() {
+            let slug = theme_ref.slug();
+            assert!(
+                validate_theme_slug(slug).is_ok(),
+                "catalog theme '{slug}' must pass validation"
+            );
+            let upper = slug.to_ascii_uppercase();
+            assert_eq!(
+                validate_theme_slug(&upper).is_ok(),
+                ThemeRef::from_slug(&upper).is_some(),
+                "mixed-case '{upper}' must match the global --theme flag"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_theme_slug_rejects_unknown_with_suggestion() {
+        let err = match validate_theme_slug("catppuccino-typo-nope") {
+            Ok(()) => panic!("an unknown theme slug must be rejected"),
+            Err(message) => message,
+        };
+        assert!(err.contains("Unknown theme slug"), "got: {err}");
+        assert!(err.contains("Did you mean"), "got: {err}");
     }
 
     #[test]

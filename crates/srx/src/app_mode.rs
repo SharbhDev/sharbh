@@ -354,6 +354,9 @@ pub fn run_app_mode(
         }
         None => None,
     };
+    if let Some(ref t) = theme {
+        crate::validate_theme_slug(t)?;
+    }
     let posture = resolve_posture_badge(attach_daemon, pinned.as_deref());
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cwd_str = cwd.display().to_string();
