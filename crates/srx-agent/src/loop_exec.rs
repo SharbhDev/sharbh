@@ -2896,7 +2896,7 @@ fn extract_all_tool_calls(assistant_text: &str) -> (Vec<AgentToolCall>, usize) {
     }
     // Fallback for local/open-weights models that emit standard ```json or bare ```
     // Markdown code blocks containing a known built-in tool call.
-    let mut rest = assistant_text;
+    let mut rest = trimmed;
     loop {
         let fence_at = rest.find("```");
         let tag_at = rest.find("<tool_call>");
@@ -2954,7 +2954,11 @@ fn extract_all_tool_calls(assistant_text: &str) -> (Vec<AgentToolCall>, usize) {
             break;
         };
         if let Some((val, tail)) = json_before_closing_fence(after_tag) {
-            if let Some((mut parsed, dropped)) = parse_tool_call_value(&val)
+            // A generic Markdown fence can illustrate a call. Require the whole reply.
+            if start == 0
+                && rest.len() == trimmed.len()
+                && tail.is_empty()
+                && let Some((mut parsed, dropped)) = parse_tool_call_value(&val)
                 && parsed.iter().all(|c| is_known_builtin_tool_name(&c.name))
             {
                 out.append(&mut parsed);
@@ -9732,6 +9736,23 @@ mod cut_tool_call_tests {
 
         let example = "```json\n{\"answer\":\"ok\"}\n```";
         assert!(extract_tool_calls(example).is_empty());
+    }
+
+    #[test]
+    fn markdown_examples_in_prose_are_not_tool_calls() {
+        let call = r#"{"name":"write_file","arguments":{"path":"notes.txt","content":"demo"}}"#;
+        for tag in ["json", "JSON", ""] {
+            let fence = format!("```{tag}\n{call}\n```");
+            for example in [
+                format!("Here is an example.\n{fence}"),
+                format!("{fence}\nThis example writes a file."),
+                format!("Example:\n{fence}\nEnd of example."),
+                format!("{fence}\n{fence}"),
+            ] {
+                assert!(extract_tool_calls(&example).is_empty(), "{example}");
+            }
+            assert_eq!(extract_tool_calls(&format!(" \n{fence}\n ")).len(), 1);
+        }
     }
 
     #[test]
