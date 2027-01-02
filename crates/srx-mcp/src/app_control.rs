@@ -407,6 +407,54 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         action_risk: ActionRisk::ReadOnly,
     },
+    ToolSpec {
+        name: "srx.run.list",
+        summary: "List orchestration DAG runs (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.run.create",
+        summary: "Create a new orchestration DAG run.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"},"worktree_id":{"type":"string"},"max_depth":{"type":"integer","minimum":1,"maximum":8}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.run.update",
+        summary: "Update an orchestration DAG run status.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","status"],"properties":{"run_id":{"type":"string"},"status":{"type":"string","enum":["active","stopped","completed"]}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.task.list",
+        summary: "List tasks belonging to an orchestration run (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.task.create",
+        summary: "Create a DAG task inside an orchestration run.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","title","spec"],"properties":{"run_id":{"type":"string"},"title":{"type":"string"},"spec":{"type":"string"},"depends_on":{"type":"array","items":{"type":"string"},"maxItems":32}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.worker.list",
+        summary: "List dispatched workers for an orchestration run (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.gate.list",
+        summary: "List human-in-the-loop gates for an orchestration run (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.gate.create",
+        summary: "Raise a human-in-the-loop gate for an orchestration run.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","question","options"],"properties":{"run_id":{"type":"string"},"task_id":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":8}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -617,6 +665,18 @@ fn validate_pair_surface(value: &str) -> Result<&'static str, McpError> {
         "tui" => Ok("tui"),
         _ => Err(McpError::FrameInvalid {
             reason: "surface must be one of mobile, web, tablet, desktop, or tui".to_owned(),
+        }),
+    }
+}
+
+fn validate_run_status(value: &str) -> Result<&'static str, McpError> {
+    validate_text("status", value, MAX_APP_CONTROL_LABEL_BYTES)?;
+    match value.trim() {
+        "active" => Ok("active"),
+        "stopped" => Ok("stopped"),
+        "completed" => Ok("completed"),
+        _ => Err(McpError::FrameInvalid {
+            reason: "status must be one of active, stopped, or completed".to_owned(),
         }),
     }
 }
@@ -1171,6 +1231,67 @@ pub struct AppControlChatBackendList {
     pub backends: Vec<AppControlChatBackendInfo>,
 }
 
+/// Orchestration DAG run summary returned by `srx.run.*`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlRunInfo {
+    pub id: String,
+    pub name: String,
+    pub worktree_id: Option<String>,
+    pub max_depth: u32,
+    pub status: String,
+    pub created_ns: i64,
+}
+
+/// Orchestration DAG task summary returned by `srx.task.*`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlTaskInfo {
+    pub id: String,
+    pub run_id: String,
+    pub title: String,
+    pub spec: String,
+    pub depends_on: Vec<String>,
+    pub status: String,
+    pub note: Option<String>,
+    pub created_ns: i64,
+    pub updated_ns: i64,
+}
+
+/// Worker dispatch summary returned by `srx.worker.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorkerDispatchInfo {
+    pub dispatch_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub worktree_id: Option<String>,
+    pub session_id: Option<String>,
+    pub agent: String,
+    pub depth: u32,
+    pub status: String,
+    pub summary: Option<String>,
+    pub created_ns: i64,
+    pub settled_ns: Option<i64>,
+}
+
+/// Human-in-the-loop gate summary returned by `srx.gate.*`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlGateInfo {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub question: String,
+    pub options: Vec<String>,
+    pub status: String,
+    pub decision: Option<String>,
+    pub resolved_by: Option<String>,
+    pub note: Option<String>,
+    pub created_ns: i64,
+    pub resolved_ns: Option<i64>,
+}
+
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1685,6 +1806,71 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.chat.backends".to_owned(),
         })
     }
+    fn list_runs(&self) -> Result<Vec<AppControlRunInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.run.list".to_owned(),
+        })
+    }
+    fn create_run(
+        &self,
+        _name: &str,
+        _worktree_id: Option<&str>,
+        _max_depth: Option<u32>,
+    ) -> Result<AppControlRunInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.run.create".to_owned(),
+        })
+    }
+    fn update_run(&self, _run_id: &str, _status: &str) -> Result<AppControlRunInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.run.update".to_owned(),
+        })
+    }
+    fn list_tasks(&self, _run_id: &str) -> Result<Vec<AppControlTaskInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.task.list".to_owned(),
+        })
+    }
+    fn create_task(
+        &self,
+        _run_id: &str,
+        _title: &str,
+        _spec: &str,
+        _depends_on: &[String],
+    ) -> Result<AppControlTaskInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.task.create".to_owned(),
+        })
+    }
+    fn list_workers(&self, _run_id: &str) -> Result<Vec<AppControlWorkerDispatchInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worker.list".to_owned(),
+        })
+    }
+    fn list_gates(&self, _run_id: &str) -> Result<Vec<AppControlGateInfo>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.gate.list".to_owned(),
+        })
+    }
+    fn create_gate(
+        &self,
+        _run_id: &str,
+        _task_id: Option<&str>,
+        _question: &str,
+        _options: &[String],
+    ) -> Result<AppControlGateInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.gate.create".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1701,6 +1887,10 @@ struct InMemoryBackendState {
     diff_comments: Vec<AppControlDiffComment>,
     machines: Vec<AppControlMachineInfo>,
     chat_sessions: Vec<AppControlChatSession>,
+    runs: Vec<AppControlRunInfo>,
+    tasks: Vec<AppControlTaskInfo>,
+    workers: Vec<AppControlWorkerDispatchInfo>,
+    gates: Vec<AppControlGateInfo>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -2876,6 +3066,157 @@ impl AppControlBackend for InMemoryAppControlBackend {
             egress_tier: "AirgapLocal".to_owned(),
             backends: Vec::new(),
         })
+    }
+
+    fn list_runs(&self) -> Result<Vec<AppControlRunInfo>, McpError> {
+        Ok(self.lock_state()?.runs.clone())
+    }
+
+    fn create_run(
+        &self,
+        name: &str,
+        worktree_id: Option<&str>,
+        max_depth: Option<u32>,
+    ) -> Result<AppControlRunInfo, McpError> {
+        let mut st = self.lock_state()?;
+        Self::check_cap(st.runs.len(), "runs")?;
+        let id = Self::next_id(&mut st, "run");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let rec = AppControlRunInfo {
+            id,
+            name: scrub_text(name),
+            worktree_id: worktree_id.map(str::to_owned),
+            max_depth: max_depth.unwrap_or(2),
+            status: "active".to_owned(),
+            created_ns,
+        };
+        st.runs.push(rec.clone());
+        Ok(rec)
+    }
+
+    fn update_run(&self, run_id: &str, status: &str) -> Result<AppControlRunInfo, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(rec) = st.runs.iter_mut().find(|r| r.id == run_id) else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        };
+        rec.status = status.to_owned();
+        Ok(rec.clone())
+    }
+
+    fn list_tasks(&self, run_id: &str) -> Result<Vec<AppControlTaskInfo>, McpError> {
+        let st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Ok(st
+            .tasks
+            .iter()
+            .filter(|t| t.run_id == run_id)
+            .cloned()
+            .collect())
+    }
+
+    fn create_task(
+        &self,
+        run_id: &str,
+        title: &str,
+        spec: &str,
+        depends_on: &[String],
+    ) -> Result<AppControlTaskInfo, McpError> {
+        let mut st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Self::check_cap(st.tasks.len(), "tasks")?;
+        let id = Self::next_id(&mut st, "task");
+        let now_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let status = if depends_on.is_empty() {
+            "ready"
+        } else {
+            "pending"
+        };
+        let rec = AppControlTaskInfo {
+            id,
+            run_id: run_id.to_owned(),
+            title: scrub_text(title),
+            spec: scrub_text(spec),
+            depends_on: depends_on.to_vec(),
+            status: status.to_owned(),
+            note: None,
+            created_ns: now_ns,
+            updated_ns: now_ns,
+        };
+        st.tasks.push(rec.clone());
+        Ok(rec)
+    }
+
+    fn list_workers(&self, run_id: &str) -> Result<Vec<AppControlWorkerDispatchInfo>, McpError> {
+        let st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Ok(st
+            .workers
+            .iter()
+            .filter(|w| w.run_id == run_id)
+            .cloned()
+            .collect())
+    }
+
+    fn list_gates(&self, run_id: &str) -> Result<Vec<AppControlGateInfo>, McpError> {
+        let st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Ok(st
+            .gates
+            .iter()
+            .filter(|g| g.run_id == run_id)
+            .cloned()
+            .collect())
+    }
+
+    fn create_gate(
+        &self,
+        run_id: &str,
+        task_id: Option<&str>,
+        question: &str,
+        options: &[String],
+    ) -> Result<AppControlGateInfo, McpError> {
+        let mut st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Self::check_cap(st.gates.len(), "gates")?;
+        let id = Self::next_id(&mut st, "gate");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let rec = AppControlGateInfo {
+            id,
+            run_id: run_id.to_owned(),
+            task_id: task_id.map(str::to_owned),
+            question: scrub_text(question),
+            options: options.iter().map(|o| scrub_text(o)).collect(),
+            status: "open".to_owned(),
+            decision: None,
+            resolved_by: None,
+            note: None,
+            created_ns,
+            resolved_ns: None,
+        };
+        st.gates.push(rec.clone());
+        Ok(rec)
     }
 }
 
@@ -4242,6 +4583,154 @@ impl AppControlBackend for DaemonAppControlBackend {
                 .collect(),
         })
     }
+
+    fn list_runs(&self) -> Result<Vec<AppControlRunInfo>, McpError> {
+        let rows: Vec<srx_proto::RunRecord> = self.rpc_call(srx_proto::CMD_RUN_LIST, &())?;
+        Ok(rows.into_iter().map(map_run).collect())
+    }
+
+    fn create_run(
+        &self,
+        name: &str,
+        worktree_id: Option<&str>,
+        max_depth: Option<u32>,
+    ) -> Result<AppControlRunInfo, McpError> {
+        let req = srx_proto::RunCreateReq {
+            name: name.to_owned(),
+            worktree_id: worktree_id.map(str::to_owned),
+            max_depth,
+        };
+        let row: srx_proto::RunRecord = self.rpc_call(srx_proto::CMD_RUN_CREATE, &req)?;
+        Ok(map_run(row))
+    }
+
+    fn update_run(&self, run_id: &str, status: &str) -> Result<AppControlRunInfo, McpError> {
+        let req = srx_proto::RunUpdateReq {
+            run_id: run_id.to_owned(),
+            status: status.to_owned(),
+        };
+        let row: srx_proto::RunRecord = self.rpc_call(srx_proto::CMD_RUN_UPDATE, &req)?;
+        Ok(map_run(row))
+    }
+
+    fn list_tasks(&self, run_id: &str) -> Result<Vec<AppControlTaskInfo>, McpError> {
+        let req = srx_proto::TaskListReq {
+            run_id: run_id.to_owned(),
+        };
+        let rows: Vec<srx_proto::TaskRecord> = self.rpc_call(srx_proto::CMD_TASK_LIST, &req)?;
+        Ok(rows.into_iter().map(map_task).collect())
+    }
+
+    fn create_task(
+        &self,
+        run_id: &str,
+        title: &str,
+        spec: &str,
+        depends_on: &[String],
+    ) -> Result<AppControlTaskInfo, McpError> {
+        let req = srx_proto::TaskCreateReq {
+            run_id: run_id.to_owned(),
+            title: title.to_owned(),
+            spec: spec.to_owned(),
+            depends_on: depends_on.to_vec(),
+        };
+        let row: srx_proto::TaskRecord = self.rpc_call(srx_proto::CMD_TASK_CREATE, &req)?;
+        Ok(map_task(row))
+    }
+
+    fn list_workers(&self, run_id: &str) -> Result<Vec<AppControlWorkerDispatchInfo>, McpError> {
+        let req = srx_proto::WorkerListReq {
+            run_id: run_id.to_owned(),
+        };
+        let rows: Vec<srx_proto::DispatchRecord> =
+            self.rpc_call(srx_proto::CMD_WORKER_LIST, &req)?;
+        Ok(rows
+            .into_iter()
+            .map(|w| AppControlWorkerDispatchInfo {
+                dispatch_id: w.dispatch_id,
+                run_id: w.run_id,
+                task_id: w.task_id,
+                worktree_id: w.worktree_id,
+                session_id: w.session_id,
+                agent: scrub_text(&w.agent),
+                depth: w.depth,
+                status: scrub_text(&w.status),
+                summary: w.summary.map(|s| scrub_text(&s)),
+                created_ns: w.created_ns,
+                settled_ns: w.settled_ns,
+            })
+            .collect())
+    }
+
+    fn list_gates(&self, run_id: &str) -> Result<Vec<AppControlGateInfo>, McpError> {
+        let req = srx_proto::GateListReq {
+            run_id: run_id.to_owned(),
+        };
+        let rows: Vec<srx_proto::GateRecord> = self.rpc_call(srx_proto::CMD_GATE_LIST, &req)?;
+        Ok(rows.into_iter().map(map_gate).collect())
+    }
+
+    fn create_gate(
+        &self,
+        run_id: &str,
+        task_id: Option<&str>,
+        question: &str,
+        options: &[String],
+    ) -> Result<AppControlGateInfo, McpError> {
+        let req = srx_proto::GateCreateReq {
+            run_id: run_id.to_owned(),
+            task_id: task_id.map(str::to_owned),
+            question: question.to_owned(),
+            options: options.to_vec(),
+        };
+        let row: srx_proto::GateRecord = self.rpc_call(srx_proto::CMD_GATE_CREATE, &req)?;
+        Ok(map_gate(row))
+    }
+}
+
+fn map_run(r: srx_proto::RunRecord) -> AppControlRunInfo {
+    AppControlRunInfo {
+        id: r.id,
+        name: scrub_text(&r.name),
+        worktree_id: r.worktree_id.map(|w| scrub_text(&w)),
+        max_depth: r.max_depth,
+        status: scrub_text(&r.status),
+        created_ns: r.created_ns,
+    }
+}
+
+fn map_task(t: srx_proto::TaskRecord) -> AppControlTaskInfo {
+    AppControlTaskInfo {
+        id: t.id,
+        run_id: t.run_id,
+        title: scrub_text(&t.title),
+        spec: scrub_text(&t.spec),
+        depends_on: t.depends_on,
+        status: t.status.as_str().to_owned(),
+        note: t.note.map(|n| scrub_text(&n)),
+        created_ns: t.created_ns,
+        updated_ns: t.updated_ns,
+    }
+}
+
+fn map_gate(g: srx_proto::GateRecord) -> AppControlGateInfo {
+    let status = match g.status {
+        srx_proto::GateStatus::Open => "open",
+        srx_proto::GateStatus::Resolved => "resolved",
+    };
+    AppControlGateInfo {
+        id: g.id,
+        run_id: g.run_id,
+        task_id: g.task_id,
+        question: scrub_text(&g.question),
+        options: g.options.into_iter().map(|o| scrub_text(&o)).collect(),
+        status: status.to_owned(),
+        decision: g.decision.map(|d| scrub_text(&d)),
+        resolved_by: g.resolved_by.map(|r| scrub_text(&r)),
+        note: g.note.map(|n| scrub_text(&n)),
+        created_ns: g.created_ns,
+        resolved_ns: g.resolved_ns,
+    }
 }
 
 fn map_chat_session(r: srx_proto::ChatSessionRecord) -> AppControlChatSession {
@@ -4638,6 +5127,49 @@ struct ChatUpdateArgs {
     archived: Option<bool>,
     #[serde(default)]
     agent_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCreateArgs {
+    name: String,
+    #[serde(default)]
+    worktree_id: Option<String>,
+    #[serde(default)]
+    max_depth: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunUpdateArgs {
+    run_id: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunIdArgs {
+    run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskCreateArgs {
+    run_id: String,
+    title: String,
+    spec: String,
+    #[serde(default)]
+    depends_on: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateCreateArgs {
+    run_id: String,
+    #[serde(default)]
+    task_id: Option<String>,
+    question: String,
+    options: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -5450,6 +5982,92 @@ where
             "srx.chat.backends" => {
                 let _: EmptyArgs = parse_args(args)?;
                 to_value(&self.backend.list_chat_backends()?)
+            }
+            "srx.run.list" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_runs()?)
+            }
+            "srx.run.create" => {
+                let parsed: RunCreateArgs = parse_args(args)?;
+                validate_text("name", &parsed.name, MAX_APP_CONTROL_LABEL_BYTES)?;
+                if let Some(ref w) = parsed.worktree_id {
+                    validate_identifier("worktree_id", w)?;
+                }
+                if let Some(depth) = parsed.max_depth
+                    && !(1..=8).contains(&depth)
+                {
+                    return Err(McpError::FrameInvalid {
+                        reason: "max_depth must be within 1..=8".to_owned(),
+                    });
+                }
+                to_value(&self.backend.create_run(
+                    &parsed.name,
+                    parsed.worktree_id.as_deref(),
+                    parsed.max_depth,
+                )?)
+            }
+            "srx.run.update" => {
+                let parsed: RunUpdateArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                let status = validate_run_status(&parsed.status)?;
+                to_value(&self.backend.update_run(&parsed.run_id, status)?)
+            }
+            "srx.task.list" => {
+                let parsed: RunIdArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                to_value(&self.backend.list_tasks(&parsed.run_id)?)
+            }
+            "srx.task.create" => {
+                let parsed: TaskCreateArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                validate_text("title", &parsed.title, MAX_APP_CONTROL_LABEL_BYTES)?;
+                validate_text("spec", &parsed.spec, MAX_APP_CONTROL_VALUE_BYTES)?;
+                if parsed.depends_on.len() > 32 {
+                    return Err(McpError::FrameInvalid {
+                        reason: "depends_on must contain at most 32 entries".to_owned(),
+                    });
+                }
+                for dep in &parsed.depends_on {
+                    validate_identifier("depends_on", dep)?;
+                }
+                to_value(&self.backend.create_task(
+                    &parsed.run_id,
+                    &parsed.title,
+                    &parsed.spec,
+                    &parsed.depends_on,
+                )?)
+            }
+            "srx.worker.list" => {
+                let parsed: RunIdArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                to_value(&self.backend.list_workers(&parsed.run_id)?)
+            }
+            "srx.gate.list" => {
+                let parsed: RunIdArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                to_value(&self.backend.list_gates(&parsed.run_id)?)
+            }
+            "srx.gate.create" => {
+                let parsed: GateCreateArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                if let Some(ref tid) = parsed.task_id {
+                    validate_identifier("task_id", tid)?;
+                }
+                validate_text("question", &parsed.question, MAX_APP_CONTROL_VALUE_BYTES)?;
+                if !(2..=8).contains(&parsed.options.len()) {
+                    return Err(McpError::FrameInvalid {
+                        reason: "options must contain 2..=8 entries".to_owned(),
+                    });
+                }
+                for opt in &parsed.options {
+                    validate_text("option", opt, MAX_APP_CONTROL_LABEL_BYTES)?;
+                }
+                to_value(&self.backend.create_gate(
+                    &parsed.run_id,
+                    parsed.task_id.as_deref(),
+                    &parsed.question,
+                    &parsed.options,
+                )?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),

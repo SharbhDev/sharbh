@@ -164,7 +164,7 @@ fn inbound_handshake_and_list_expose_router_tools() {
     let tools = listed["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(tools.len(), 46);
+    assert_eq!(tools.len(), 54);
     for excluded in [
         "srx.schedule.create",
         "srx.schedule.toggle",
@@ -522,7 +522,7 @@ fn assert_client_results(replies: &[Value]) {
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(46)
+        Some(54)
     );
     assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
     assert_eq!(replies[2]["result"]["structuredContent"]["key"], "theme");
