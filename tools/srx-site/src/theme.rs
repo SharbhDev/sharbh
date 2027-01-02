@@ -1310,60 +1310,62 @@ fn strip_css_comments_and_blank_lines(input: &str) -> String {
 }
 
 const STUDIO_ROUTE_CSS: &str = r#"/* --- Live Airlocked Policy Studio (/learn/studio/) --- */
+.nx-step-pane > .nx-island-stage { grid-template-columns: minmax(0, 1fr); }
+.nx-step-pane > .nx-island-stage > * { min-width: 0; }
 .srx-studio-grid { display: grid; gap: 0.75rem; grid-template-columns: 1fr; margin: 0.9rem 0; }
 @media (min-width: 680px) { .srx-studio-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .srx-studio-field { display: flex; flex-direction: column; gap: 0.3rem; font-family: var(--srx-font-mono); font-size: 0.74rem; color: var(--srx-muted); }
 .srx-studio-select {
-  width: 100%; padding: 0.48rem 0.65rem; border-radius: var(--srx-r-sm);
-  border: 1px solid var(--srx-border-strong); background: var(--srx-bg); color: var(--srx-ink);
+  width: 100%; padding: 0.48rem 0.65rem; border-radius: var(--nx-r-sm, 8px);
+  border: 0; box-shadow: var(--nx-well); background: var(--srx-bg); color: var(--srx-ink);
   font-family: var(--srx-font-mono); font-size: 0.8rem;
 }
 .srx-studio-checks { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; margin: 0.75rem 0; }
 .srx-studio-check {
   display: inline-flex; align-items: center; gap: 0.42rem; padding: 0.34rem 0.62rem;
-  border-radius: var(--srx-r-pill); border: 1px solid var(--srx-border); background: var(--srx-elevated);
+  border-radius: var(--srx-r-pill); border: 0; box-shadow: var(--nx-lvl-0); background: var(--srx-elevated);
   font-size: 0.78rem; color: var(--srx-prose); cursor: pointer;
 }
 .srx-studio-out {
   margin: 0.75rem 0 0; padding: 0.95rem 1.05rem; border-radius: 12px;
-  border: 1px solid var(--srx-border); background: var(--srx-bg); color: var(--srx-ink);
+  border: 0; box-shadow: var(--nx-well); background: var(--srx-bg); color: var(--srx-ink);
   font-family: var(--srx-font-mono); font-size: 0.8rem; line-height: 1.5; overflow-x: auto;
 }
 .srx-qr-wrap { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1rem; margin: 0.85rem 0; }
 .srx-qr-plate {
   width: min(260px, 100%); aspect-ratio: 1 / 1; padding: 0.5rem;
-  background: #ffffff; border: 1px solid var(--srx-border-strong); border-radius: 8px;
+  background: #ffffff; border: 0; box-shadow: var(--nx-lvl-0); border-radius: 8px;
 }
 .srx-qr-bg { fill: #ffffff; }
 .srx-qr-fg { fill: #000000; }
 .srx-studio-area {
-  width: 100%; min-height: 5.5rem; padding: 0.55rem 0.65rem; border-radius: var(--srx-r-sm);
-  border: 1px solid var(--srx-border-strong); background: var(--srx-bg); color: var(--srx-ink);
+  width: 100%; min-height: 5.5rem; padding: 0.55rem 0.65rem; border-radius: var(--nx-r-sm, 8px);
+  border: 0; box-shadow: var(--nx-well); background: var(--srx-bg); color: var(--srx-ink);
   font-family: var(--srx-font-mono); font-size: 0.76rem; resize: vertical;
 }
 
 /* --- Live 11-Family Mini-ADE Preview & Brand Lockups (/brand/) --- */
 .brand-ide-stage {
-  margin: 1.2rem 0 2rem; border: 1px solid var(--srx-border-strong); border-radius: var(--srx-r-lg);
-  overflow: hidden; background: var(--srx-bg); box-shadow: var(--srx-shadow-lg);
+  margin: 1.2rem 0 2rem; border: var(--bd-s); border-radius: var(--srx-r-lg);
+  overflow: hidden; background: var(--srx-bg); box-shadow: var(--cs, var(--nx-lvl-1));
 }
 .brand-ide-chrome {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem;
-  padding: 0.55rem 0.9rem; background: var(--srx-elevated); border-bottom: 1px solid var(--srx-border);
+  padding: 0.55rem 0.9rem; background: var(--srx-elevated);
   font-family: var(--srx-font-mono); font-size: 0.74rem; color: var(--srx-muted);
 }
 .brand-ide-title { color: var(--srx-ink); font-weight: 700; }
 .brand-ide-body { display: grid; grid-template-columns: 1fr; min-height: 210px; }
 @media (min-width: 760px) { .brand-ide-body { grid-template-columns: 205px minmax(0, 1fr); } }
 .brand-ide-tree {
-  background: var(--srx-band); border-bottom: 1px solid var(--srx-border);
+  background: var(--srx-band);
   padding: 0.75rem 0.85rem; display: flex; flex-direction: column; gap: 0.25rem;
   font-family: var(--srx-font-mono); font-size: 0.77rem; color: var(--srx-muted);
 }
-@media (min-width: 760px) { .brand-ide-tree { border-bottom: 0; border-right: 1px solid var(--srx-border); } }
+@media (min-width: 760px) { .brand-ide-tree { border-bottom: 0; } }
 .brand-ide-tree-head { font-size: 0.67rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--srx-accent); margin-bottom: 0.25rem; font-weight: 700; }
 .brand-ide-file { display: flex; align-items: center; justify-content: space-between; padding: 0.3rem 0.5rem; border-radius: 6px; }
-.brand-ide-file--active { background: var(--srx-elevated); color: var(--srx-ink); border: 1px solid var(--srx-border); font-weight: 700; }
+.brand-ide-file--active { background: var(--srx-elevated); color: var(--srx-ink); border: 0; box-shadow: var(--nx-lvl-0); font-weight: 700; }
 .brand-ide-code {
   margin: 0; padding: 0.9rem 1.05rem; overflow-x: auto; background: var(--srx-bg);
   font-family: var(--srx-font-mono); font-size: 0.79rem; line-height: 1.58; color: var(--srx-prose);
@@ -1371,7 +1373,7 @@ const STUDIO_ROUTE_CSS: &str = r#"/* --- Live Airlocked Policy Studio (/learn/st
 .brand-ide-code code { background: transparent; border: 0; padding: 0; color: inherit; }
 .brand-ide-capsule {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem;
-  padding: 0.52rem 0.9rem; background: var(--srx-panel); border-top: 1px solid var(--srx-border);
+  padding: 0.52rem 0.9rem; background: var(--srx-panel);
   font-family: var(--srx-font-mono); font-size: 0.73rem; color: var(--srx-prose);
 }
 .brand-ide-sealed { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--srx-ok); font-weight: 700; }

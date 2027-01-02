@@ -785,9 +785,9 @@ h2:hover .h-anchor, h3:hover .h-anchor, h4:hover .h-anchor, .h-anchor:focus-visi
 .mmd-edge--dashed { stroke-dasharray: 6 4; stroke: var(--srx-info); }
 .mmd-arrow { fill: var(--srx-accent-hi); }
 .mmd-arrow--dashed { fill: var(--srx-info); }
-.mmd-group rect { fill: rgba(255, 255, 255, 0.025); stroke: var(--srx-border); stroke-dasharray: 4 3; }
+.mmd-group rect { fill: rgba(255, 255, 255, 0.025); stroke: var(--nx-ring); stroke-dasharray: 4 3; }
 .mmd-group text { fill: var(--srx-muted); font-size: 10px; font-weight: 700; font-family: var(--srx-font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
-.mmd-node rect { fill: var(--srx-elevated); stroke: var(--srx-border-strong); stroke-width: 1.4; }
+.mmd-node rect { fill: var(--srx-panel); stroke: var(--nx-ring); stroke-width: 1; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
 .mmd-node text { fill: var(--srx-ink); font-size: 11.5px; font-weight: 500; font-family: var(--srx-font-mono); }
 .mermaid-block { background: var(--srx-elevated); border: var(--bd-s); box-shadow: var(--cs, var(--nx-lvl-1)); border-radius: 10px; padding: var(--srx-sp-3); margin-block: var(--srx-sp-5); }
 .mermaid-block summary { cursor: pointer; font-weight: 500; color: var(--srx-prose); font-size: 0.88rem; display: flex; align-items: center; gap: 0.45rem; }
@@ -1664,12 +1664,14 @@ table code { overflow-wrap: normal; white-space: nowrap; }
 .ed-pane-tag--ok { color: var(--srx-ok); background: var(--srx-ok-soft); }
 .ed-pane pre {
   margin: 0;
-  padding: 0.75rem 0.75rem;
+  padding: 0.65rem 0.7rem;
   background: var(--srx-band);
   font-family: var(--srx-font-mono);
-  font-size: 0.7rem;
+  font-size: 0.675rem;
   line-height: 1.55;
   overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
   color: var(--srx-prose);
 }
 .ed-pane code { font-family: inherit; background: none; border: 0; padding: 0; color: inherit; }
@@ -1795,8 +1797,10 @@ table code { overflow-wrap: normal; white-space: nowrap; }
   .ed-topo-svg { max-height: 280px; }
 }
 .ed-topo-wire { stroke: var(--srx-border-strong); stroke-width: 1.5; }
-.ed-topo-node rect { fill: var(--srx-bg); stroke: var(--srx-border-strong); stroke-width: 1; }
-.ed-topo-core rect { fill: var(--srx-bg); stroke: var(--srx-accent); stroke-width: 1.5; }
+.ed-topo-node rect { fill: var(--srx-panel); stroke: var(--nx-ring); stroke-width: 1; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
+.ed-topo-core rect { fill: var(--srx-accent-soft); stroke: color-mix(in srgb, var(--srx-accent) 42%, transparent); stroke-width: 1; filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.18)); }
+svg.nx-flow-svg .nx-flow-box { fill: var(--srx-panel); stroke: var(--nx-ring); filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
+svg.nx-flow-svg .nx-flow-node[data-state] .nx-flow-box { stroke: var(--nx-ring); }
 .ed-topo-title { fill: var(--srx-ink); font-family: var(--srx-font-sans); font-size: 13px; font-weight: 600; }
 .ed-topo-core-title { fill: var(--srx-ink); font-family: var(--srx-font-sans); font-size: 16px; font-weight: 600; }
 .ed-topo-sub { fill: var(--srx-muted); font-family: var(--srx-font-mono); font-size: 11px; }

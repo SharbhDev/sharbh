@@ -18,7 +18,7 @@ pub const SITE_CSS_GZIP_HARD_CAP: usize = 20_480;
 pub const FEATURES_CSS_GZIP_HARD_CAP: usize = 4_096;
 pub const NX_CSS_GZIP_HARD_CAP: usize = 10_240;
 pub const EXPECTED_NX_CSS_SHA256: &str =
-    "c20f5d79a1bacc744b70174c94b8787dd2842c37dd1f6a40ec7a62d75f858381";
+    "fc5e985af06b58bd106e1c1dae69be2fa21e416f4a43561c60dc3d766fb47478";
 pub const ARCADE_WASM_GZIP_HARD_CAP: usize = 512_000;
 pub const ARCADE_BOOT_JS_GZIP_HARD_CAP: usize = 4_096;
 pub const ISLAND_WASM_GZIP_HARD_CAP: usize = 122_880;
