@@ -3388,4 +3388,58 @@ mod unix_gateway_tests {
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[tokio::test]
+    async fn live_gateway_accepts_bearer_scheme_in_any_letter_case() {
+        let state_dir = temp_dir("bearer-case");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| panic!("bind http: {e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"))
+            .port();
+        let mut cfg = GatewayConfig::loopback(state_dir.clone());
+        cfg.listen_addr = format!("127.0.0.1:{port}");
+        cfg.bearer_token = Some("case-tok".to_owned());
+        let shutdown = Arc::new(Notify::new());
+        let srv = tokio::spawn(serve_gateway(cfg, listener, Arc::clone(&shutdown)));
+
+        // RFC 9110 section 11.1: the auth-scheme name is case-insensitive.
+        for scheme in ["Bearer", "bearer", "BEARER", "BeArEr"] {
+            let resp = http_call(
+                port,
+                &format!(
+                    "GET /api/v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: {scheme} case-tok\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                resp.starts_with("HTTP/1.1 200 OK"),
+                "scheme {scheme:?} with the valid token must be accepted, got: {resp}"
+            );
+        }
+        for header in [
+            "BEARER wrong-tok",
+            "Basic case-tok",
+            "Bearercase-tok",
+            "BEARER",
+        ] {
+            let resp = http_call(
+                port,
+                &format!(
+                    "GET /api/v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: {header}\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                resp.starts_with("HTTP/1.1 401 Unauthorized"),
+                "header {header:?} must be refused, got: {resp}"
+            );
+        }
+
+        shutdown.notify_waiters();
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
 }

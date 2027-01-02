@@ -3655,9 +3655,8 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
 
 fn extract_token(req: &HttpRequest) -> Option<Zeroizing<String>> {
     let raw = if let Some(auth) = req.headers.get("authorization")
-        && let Some(tok) = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
+        && let Some((scheme, tok)) = auth.split_once(' ')
+        && scheme.eq_ignore_ascii_case("bearer")
         && !tok.trim().is_empty()
     {
         Some(tok.trim())
