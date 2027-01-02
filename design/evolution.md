@@ -73,6 +73,7 @@ Training on raw execution traces or deploying learned weights carelessly introdu
 * **`OQ-H3-1` (Resolved — Weight transport):** Off-box adapter weights use `LoraWeightTransport::MtlsArtifactStore` or `LoraWeightTransport::OciRegistry`. `SelfHostedIrohRelay` is disallowed.
 * **`OQ-H3-2` (Resolved — Canary corpus size):** Nightly LoRA promotion requires `MIN_LORA_CANARY_CORPUS_SIZE = 64` synthetic canaries with `leaks_found == 0`.
 * **`OQ-H3-3` (Resolved — Retention window):** Superseded LoRA weights retain `LORA_ROLLBACK_RETENTION_GENERATIONS = 2` rollback generations in off-box CAS.
+* **`OQ-H4` (Resolved — GPU baseline):** Blind held-out `srx-oracle` `eval_runs` plus `ADEMark` task suites gate promotion (`>= +500` bp `pass^3`, `<=` USD per verified outcome, `64` synthetic canaries with `0` leaks, and signed `DeclassificationReceipt`; `inv-evolution-2`, [ADR-0053](../adr/0053-evolution.md)).
 
 ### Delivery Status
 

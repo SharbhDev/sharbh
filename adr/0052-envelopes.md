@@ -29,7 +29,7 @@ Because `ADR-0050` advanced `srx-kernel.db` to `KERNEL_V25_USER_VERSION = 25` (`
 ## Consequences
 
 * **Positive:** Ships delegated policy envelopes, ratification queues, and `TrustRank 0` `A2A` negotiation inside `44` Track A crates with `0` new external Cargo dependencies, `0` upward `L0`–`L4` edges, `0` primary `CapFlags` bits spent, and `srx-audit.db` frozen at `user_version = 1`.
-* **Trade-off:** Disconnected VPC revocation transport (`OQ-H2-1`), default proposal expiry windows (`OQ-H2-2`), and team custom-overlay quorum (`OQ-H2-3`) remain open policy refinements.
+* **Trade-off:** `OQ-H2-1..3` policy defaults are now resolved: VPC `iroh`/mTLS `<= 5 s` heartbeat freeze, `7`/`14`-day proposal TTLs, and `quorum_m >= 2` team signatures for custom overlays. Operators must still deploy a local VPC relay for cross-host revocation.
 
 ## Verification
 

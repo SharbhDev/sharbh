@@ -74,9 +74,9 @@ Autonomous production loops and external agent-to-agent negotiations fail badly 
 
 ## Open Questions
 
-* **`OQ-H2-1` (Disconnected VPC revocation):** Which transport propagates `EmergencyFreezeFrameV1` (`selector_scope = "delegated"`) across hosts inside air-gapped VPCs in `< 5 s`?
-* **`OQ-H2-2` (Default proposal TTL):** Should unreviewed `ratification_proposals` expire after `7` days (`DevProd`/`A2aContract`) or `14` days (`Compiler`)?
-* **`OQ-H2-3` (Custom overlay limits):** Should custom non-template Cedar overlays require `quorum_m >= 2` signatures on team workspaces?
+* **`OQ-H2-1` (Resolved — Disconnected VPC revocation):** Propagate signed `EmergencyFreezeFrameV1` (`selector_scope = "delegated"`) over the VPC `iroh` QUIC mesh (`srx-relay` / self-hosted mTLS relay) on `Lane::Control`, backed by a `<= 5 s` fail-closed local heartbeat lease that freezes `org_policy_state` `'delegated:*'` on partition.
+* **`OQ-H2-2` (Resolved — Default proposal TTL):** Expire unreviewed `ratification_proposals` fail-closed after `7` days for `DevProd` and `A2aContract`, and after `14` days for `Compiler`.
+* **`OQ-H2-3` (Resolved — Custom overlay limits):** Require `quorum_m >= 2` human signatures on team workspaces for custom non-template Cedar overlays; single-maintainer local workspaces use `quorum_m = 1` with a dry-run receipt.
 
 ---
 

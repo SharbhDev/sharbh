@@ -78,8 +78,8 @@ The **Umbrella + Quarantine** approach routes every capability to one owning rep
 
 * **`OQ-H1` (Resolved):** Checkpoint `0C-B` landed (`ee5f74b5d`, [bootstrap.md](./bootstrap.md)).
 * **`OQ-H2` (Resolved):** `RFC-H1B` landed (`8c56b3732`, [ADR-0049](../adr/0049-speculate.md)); `speculate_allow_headless_mains` governs headless Linux mains hosts.
-* **`OQ-H3` (`RFC-H2` revocation SLA):** Which transport backs cross-host `< 5 s` `org_policy_state` `'delegated:*'` revocation in disconnected enterprise VPCs?
-* **`OQ-H4` (`RFC-H3` GPU baseline):** Which benchmark suite gates promotion of the first off-box `>= 64 GiB` GPU LoRA adapter over Day-1 deterministic rules?
+* **`OQ-H3` (Resolved — `RFC-H2` revocation SLA):** Signed `EmergencyFreezeFrameV1` (`selector_scope = "delegated"`) propagates over the VPC `iroh` QUIC mesh (`srx-relay` / self-hosted mTLS relay) on `Lane::Control` with a `<= 5 s` fail-closed heartbeat lease ([envelopes.md](./envelopes.md), [ADR-0052](../adr/0052-envelopes.md)).
+* **`OQ-H4` (Resolved — `RFC-H3` GPU baseline):** Blind held-out `srx-oracle` `eval_runs` plus `ADEMark` task suites gate promotion (`>= +500` bp `pass^3`, `<=` USD per verified outcome, `64` synthetic canaries with `0` leaks, and signed `DeclassificationReceipt`; [evolution.md](./evolution.md), [ADR-0053](../adr/0053-evolution.md)).
 
 ---
 
@@ -155,7 +155,7 @@ flowchart LR
 | 15 | Company as a compiler (product/QA/security/growth loop) | `sharbh` + `sharbh-enterprise` | `RFC-H2` | `Landed` (`H2`) | [envelopes.md](./envelopes.md), [business.md](./business.md), [ADR-0052](../adr/0052-envelopes.md) | Hypothesis, draft experiment, proof receipt, and human ratification loop only. |
 | 16 | Cross-company A2A contract negotiation and upstream fixes | `sharbh` + `sharbh-enterprise` | `RFC-B` + `RFC-H2` | `Landed` (`B` + `H2`) | [contracts.md](./contracts.md), [envelopes.md](./envelopes.md), [ADR-0052](../adr/0052-envelopes.md) | `TrustRank 0` counteroffer and human ratification state machine (`CallA2a`). |
 | 17 | Trustless compute markets, ZK proofs, and on-chain escrow | `mandrh` + external `Interop` | Quarantine | `Quarantined` | [mandrh.md](./mandrh.md), [ADR-0033](../adr/0033-mandrh.md) | Core keeps `mn-attest` TEE/UKI only; markets/ZK run behind `srx-proxy`. |
-| 18 | Ambient spatial XR and voice development | `prangri` + `srx-voice` | Quarantine | `Quarantined` (`pn-seam` DTOs `18cfb7fb` + `ADR-0021` landed in `Prangri`; peer post-`Gfx-M2`) | [gui.md](./gui.md), [ADR-0034](../adr/0034-rings.md), [Prangri XR Peer RFC](https://github.com/Tantrh/prangri/blob/main/design/xr.md), [Prangri ADR-0021](https://github.com/Tantrh/prangri/blob/main/adr/0021-xr.md) | External peer (`"xr_peer_v1"`); honors `P-06` §4 and biometric step-up rules. |
+| 18 | Ambient spatial XR and voice development | `prangri` + `srx-voice` | Quarantine | `Quarantined` (`Prangri` `pn-seam` `18cfb7fb` + `ADR-0021`; `Sharbh` `EXT_CAP_XR_PEER_V1`/`srx-voice` `d32926c36`; peer post-`Gfx-M2`) | [gui.md](./gui.md), [ADR-0034](../adr/0034-rings.md), [Prangri XR Peer RFC](https://github.com/Tantrh/prangri/blob/main/design/xr.md), [Prangri ADR-0021](https://github.com/Tantrh/prangri/blob/main/adr/0021-xr.md) | External peer (`"xr_peer_v1"`); honors `P-06` §4 and biometric step-up rules. |
 
 *Note on `Tantrh/sharbh-enterprise`:* Private one-way consumer owns managed fleet LoRA, HA `StateSyncAdapter` Postgres, org-wide `OrgMdm` envelope distribution, and commercial custody. Public repositories carry zero entitlement code or billing logic.
 
