@@ -2578,6 +2578,7 @@ pub fn effective_kv_layer_tokens_for_range(
                 .then_some(4)
             })
             .or_else(|| (summary.architecture == "gpt-oss").then_some(2))
+            .or_else(|| (summary.architecture == "ricursive").then_some(5))
             .or_else(|| (summary.architecture == "plamo3").then_some(8));
         let dense_first = matches!(
             summary.architecture.as_str(),
@@ -4208,6 +4209,28 @@ mod tests {
         assert_eq!(
             super::effective_kv_layer_tokens_for_range(&laguna_summary, 0, 4, 16_384),
             3 * swa_cap_1024 + 16_384
+        );
+
+        let ricursive_path = tmp_path("ricursive-default-swa");
+        write_synthetic_gguf(
+            &ricursive_path,
+            3,
+            0,
+            &[
+                ("general.architecture", KvVal::Str("ricursive")),
+                ("ricursive.block_count", KvVal::U32(5)),
+                ("ricursive.embedding_length", KvVal::U32(1_024)),
+                ("ricursive.attention.head_count", KvVal::U32(8)),
+                ("ricursive.attention.head_count_kv", KvVal::U32(2)),
+                ("ricursive.attention.sliding_window", KvVal::U32(1_024)),
+            ],
+        );
+        let ricursive_summary =
+            parse_gguf_header(&ricursive_path).unwrap_or_else(|e| panic!("parse ricursive: {e}"));
+        let _ = std::fs::remove_file(&ricursive_path);
+        assert_eq!(
+            super::effective_kv_layer_tokens_for_range(&ricursive_summary, 0, 5, 16_384),
+            4 * swa_cap_1024 + 16_384
         );
     }
 

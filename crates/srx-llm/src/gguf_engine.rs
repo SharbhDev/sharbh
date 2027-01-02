@@ -140,6 +140,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "baichuan"
             | "mpt"
             | "refact"
+            | "chameleon"
+            | "grok"
+            | "ricursive"
     )
 }
 
