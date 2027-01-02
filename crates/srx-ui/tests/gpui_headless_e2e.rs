@@ -3290,12 +3290,9 @@ fn prangri_catalog_presenters_render_in_editor_diagnostics_and_quota() {
         vcx.debug_bounds("sharbh-desktop-root"),
         "sharbh-desktop-root",
     );
-    let crumb = must_some(
-        vcx.debug_bounds("crumb-trail:editor-breadcrumbs"),
-        "crumb-trail:editor-breadcrumbs",
-    );
-    assert_non_zero_bounds(crumb, "crumb-trail:editor-breadcrumbs");
-    assert_bounds_contained(crumb, root, eps, "crumb-trail:editor-breadcrumbs");
+    let crumb = must_some(vcx.debug_bounds("editor-breadcrumbs"), "editor-breadcrumbs");
+    assert_non_zero_bounds(crumb, "editor-breadcrumbs");
+    assert_bounds_contained(crumb, root, eps, "editor-breadcrumbs");
 
     view.update(vcx, |v, cx| {
         v.open_settings_section(SettingsSection::Diagnostics);
