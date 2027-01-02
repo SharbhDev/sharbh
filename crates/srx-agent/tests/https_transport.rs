@@ -187,6 +187,21 @@ const OPENAI_FRAMES: [&str; 3] = [
     "data: [DONE]\n\n",
 ];
 
+// Content frames that carry `finish_reason: null` (so the server uses the
+// field), then a connection-close with no finish_reason value and no `[DONE]`:
+// a cut connection-close stream (issue #2136).
+const OPENAI_CUT_FRAMES: [&str; 2] = [
+    "data: {\"choices\":[{\"delta\":{\"content\":\"The full \"},\"finish_reason\":null}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"answer.\"},\"finish_reason\":null}]}\n\n",
+];
+
+// A finish_reason frame with no trailing `[DONE]`, then the server closes:
+// a valid Connection-close end that must still complete (issue #2136 guard).
+const OPENAI_FINISH_NO_DONE_FRAMES: [&str; 2] = [
+    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+];
+
 fn text_of(chunks: &[srx_agent::StreamChunk]) -> String {
     chunks.iter().map(|c| c.text_delta.as_str()).collect()
 }
@@ -571,5 +586,81 @@ async fn route_proxy_passes_parent_pid_watcher_flag() -> TestResult {
         lines.get(idx + 1).copied(),
         Some(std::process::id().to_string().as_str())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cut_openai_stream_reports_transport_error_not_completion() -> TestResult {
+    // The server sends content with `finish_reason: null` in each frame, then
+    // closes before any finish_reason value and without `[DONE]`. The turn must
+    // fail as a transport error, not complete with a half answer (issue #2136).
+    let port = slow_loopback(OPENAI_CUT_FRAMES.to_vec(), Duration::from_millis(1)).await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?;
+
+    let mut handle = transport
+        .stream_events(&account(), request(), CancelToken::new())
+        .await?;
+
+    let mut saw_done = false;
+    let mut err_detail: Option<String> = None;
+    while let Some(ev) = handle.recv().await {
+        match ev {
+            Ok(StreamEvent::Done(_)) => saw_done = true,
+            Ok(_) => {}
+            Err(LlmError::TransportFailed { detail }) => {
+                err_detail = Some(detail);
+                break;
+            }
+            Err(other) => panic!("unexpected stream error: {other:?}"),
+        }
+    }
+
+    assert!(!saw_done, "a cut stream must not report a completed turn");
+    let Some(detail) = err_detail else {
+        panic!("a cut stream must yield a transport error");
+    };
+    // `model_failure_note` maps a "stream closed" detail to the user note
+    // "The model answer stopped early. Retry." and exit 1.
+    assert!(
+        detail.starts_with("stream closed"),
+        "cut detail must map to the stopped-early note: {detail}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_finish_reason_without_done_still_completes() -> TestResult {
+    // A finish_reason frame with no trailing `[DONE]` is a valid end, so a
+    // provider that omits `[DONE]` keeps working (issue #2136 guard).
+    let port = slow_loopback(
+        OPENAI_FINISH_NO_DONE_FRAMES.to_vec(),
+        Duration::from_millis(1),
+    )
+    .await?;
+    let transport = LoopbackProxyTransport::new("127.0.0.1", port)?;
+
+    let mut handle = transport
+        .stream_events(&account(), request(), CancelToken::new())
+        .await?;
+
+    let mut text = String::new();
+    let mut saw_done = false;
+    while let Some(ev) = handle.recv().await {
+        match ev {
+            Ok(StreamEvent::Delta(chunk)) => text.push_str(&chunk.text_delta),
+            Ok(StreamEvent::Done(_)) => {
+                saw_done = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => panic!("finish without [DONE] must not error: {e:?}"),
+        }
+    }
+
+    assert!(
+        saw_done,
+        "a finish_reason without [DONE] must complete the turn"
+    );
+    assert_eq!(text, "Hello");
     Ok(())
 }

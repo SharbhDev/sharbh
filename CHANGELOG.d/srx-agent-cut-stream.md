@@ -1,0 +1,2 @@
+section: Fixed
+* A cut model answer was stored as complete in one case. The connection used close framing, the server began the `finish_reason` field but sent no value, and it closed before `[DONE]`. Now the turn fails, keeps the partial text the user already saw, and adds the note "The model answer stopped early. Retry." A server that never sends `finish_reason` still completes as before. (Refs #2136)

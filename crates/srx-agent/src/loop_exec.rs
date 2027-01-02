@@ -3100,6 +3100,10 @@ pub struct AgentLoopRunner<T: LlmTransport> {
     session_approved_scopes: BTreeSet<String>,
     project_rules_loaded: bool,
     lazy_turn: Option<LazyTurnWorktree>,
+    /// Assistant text already streamed to the user when a turn halts mid-stream.
+    /// A transport fault must not erase the visible answer, so the halt path
+    /// carries this text out and the stored turn keeps what the user saw.
+    halt_partial_text: String,
 }
 
 /// Paths for a chat-turn worktree that `srxd` creates on the first mutation.
@@ -3183,6 +3187,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             approval_gate: None,
             approval_seq: 0,
             session_approved_scopes: BTreeSet::new(),
+            halt_partial_text: String::new(),
             project_rules_loaded: false,
             lazy_turn: None,
         })
@@ -4505,6 +4510,21 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     };
                     on_event(&ev);
                     events.push(ev);
+                    // A mid-stream transport halt keeps the partial answer the user
+                    // already saw. `halt_partial_text` is empty on every other halt,
+                    // so this early return covers only the cut-stream case (#2136).
+                    // It leaves the fall-through return byte-identical to the base.
+                    let halt_partial = std::mem::take(&mut self.halt_partial_text);
+                    if !halt_partial.is_empty() {
+                        return Ok(AgentRunOutcome {
+                            final_text: halt_partial,
+                            turns: turn,
+                            tool_calls_executed,
+                            checkpoint_count: self.tools.checkpoint_count(),
+                            halted: true,
+                            events,
+                        });
+                    }
                     return Ok(AgentRunOutcome {
                         final_text: String::new(),
                         turns: turn,
@@ -4794,11 +4814,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     self.goal_guard.rounds = next_round;
                     let spend_halt = self.record_goal_spend(spent_usd_micros, spend_cap);
                     let final_reason = spend_halt.unwrap_or(reason);
+                    // Keep the partial answer the user saw stream on a mid-stream
+                    // halt. A spend-cap or other halt leaves this empty.
+                    let partial = std::mem::take(&mut self.halt_partial_text);
                     return Ok(self.finish_goal_halt(
                         &req.initiated_by,
                         final_reason,
                         total_tool_calls,
-                        String::new(),
+                        partial,
                         events,
                         &mut on_event,
                     ));
@@ -5179,6 +5202,9 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         F: FnMut(&AgentTurnEvent) + Send,
     {
         self.compaction.reset_turn();
+        // Clear any partial answer kept from an earlier turn. Only a mid-stream
+        // transport halt on this turn fills it again.
+        self.halt_partial_text.clear();
         let start_ev = AgentTurnEvent::TurnStarted { turn };
         on_event(&start_ev);
         events.push(start_ev);
@@ -5907,6 +5933,15 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                         return Err(GoalHaltReason::Cancelled);
                     }
                     Err(err) => {
+                        // Keep the partial answer the user already saw stream, but
+                        // hide a cut tool call the same way a completed cut reply is
+                        // hidden, so the stored turn and the next request carry no
+                        // broken tool call. The transport fault cut the reply, so check it
+                        // as a reply that the provider cut at a length limit.
+                        if !reply_is_cut_tool_call(&assistant_text, srx_proto::FinishReason::Length)
+                        {
+                            self.halt_partial_text = assistant_text.clone();
+                        }
                         return Err(GoalHaltReason::TransportError {
                             detail: err.to_string(),
                         });
@@ -8866,6 +8901,286 @@ mod batch_ag_tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn run_prompt_keeps_partial_answer_on_mid_stream_transport_fault() {
+        struct PartialThenFailTransport;
+
+        #[async_trait::async_trait]
+        impl LlmTransport for PartialThenFailTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "stream() should not be called".to_owned(),
+                })
+            }
+
+            async fn stream_events(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                cancel: CancelToken,
+            ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+                let (tx, rx) = tokio::sync::mpsc::channel(8);
+                tokio::spawn(async move {
+                    let parts = [
+                        "Here is the long answer, part one. ".to_owned(),
+                        "And part two the user watched before the drop. ".to_owned(),
+                    ];
+                    for (idx, part) in parts.into_iter().enumerate() {
+                        let _ = tx
+                            .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                                seq: idx as u64 + 1,
+                                text_delta: part,
+                                done: false,
+                                usage: None,
+                            })))
+                            .await;
+                    }
+                    // A mid-stream transport fault arrives with no Done event.
+                    let _ = tx
+                        .send(Err(crate::LlmError::TransportFailed {
+                            detail: "connection reset by peer".to_owned(),
+                        }))
+                        .await;
+                });
+                Ok(crate::AgentStreamHandle::new(rx, cancel))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = temp_dir("partial-halt");
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner = AgentLoopRunner::new(PartialThenFailTransport, cfg)
+            .unwrap_or_else(|e| panic!("runner init: {e}"));
+        let mut deltas = Vec::new();
+        let outcome = runner
+            .run_prompt("hi", CancelToken::new(), |ev| {
+                if let AgentTurnEvent::AssistantDelta { text, .. } = ev {
+                    deltas.push(text.clone());
+                }
+            })
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+        assert!(outcome.halted, "expected a halted turn");
+        let streamed = deltas.join("");
+        assert!(
+            streamed.contains("part one"),
+            "the user should have seen streamed text: {streamed:?}"
+        );
+        // The stored turn must keep exactly the part the user saw, not discard it.
+        assert_eq!(
+            outcome.final_text, streamed,
+            "partial streamed answer was discarded on a transport halt"
+        );
+        assert!(
+            !outcome.final_text.is_empty(),
+            "stored final_text must keep the streamed partial"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn run_prompt_hides_cut_tool_call_partial_on_transport_fault() {
+        struct CutToolCallTransport([&'static str; 2]);
+
+        #[async_trait::async_trait]
+        impl LlmTransport for CutToolCallTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "stream() should not be called".to_owned(),
+                })
+            }
+
+            async fn stream_events(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                cancel: CancelToken,
+            ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+                let (tx, rx) = tokio::sync::mpsc::channel(8);
+                let parts = self.0.map(str::to_owned);
+                tokio::spawn(async move {
+                    // The model streams the start of a tool call, then the connection
+                    // drops before the call closes.
+                    for (idx, part) in parts.into_iter().enumerate() {
+                        let _ = tx
+                            .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                                seq: idx as u64 + 1,
+                                text_delta: part,
+                                done: false,
+                                usage: None,
+                            })))
+                            .await;
+                    }
+                    let _ = tx
+                        .send(Err(crate::LlmError::TransportFailed {
+                            detail: "connection reset by peer".to_owned(),
+                        }))
+                        .await;
+                });
+                Ok(crate::AgentStreamHandle::new(rx, cancel))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        // An envelope of calls, and one bare call.
+        for parts in [
+            [
+                "{\"tool_calls\":[{\"name\":\"edit\",\"arg",
+                "uments\":{\"path\":\"a.txt\"",
+            ],
+            [
+                "{\"name\":\"edit_file\",\"arg",
+                "uments\":{\"path\":\"a.txt\"",
+            ],
+        ] {
+            let root = temp_dir("cut-tool-halt");
+            let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+            let mut runner = AgentLoopRunner::new(CutToolCallTransport(parts), cfg)
+                .unwrap_or_else(|e| panic!("runner init: {e}"));
+            let outcome = runner
+                .run_prompt("hi", CancelToken::new(), |_ev| {})
+                .await
+                .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+            assert!(outcome.halted, "expected a halted turn");
+            // A cut tool call must not reach the stored turn or the next request, the
+            // same way a completed cut reply is hidden.
+            assert!(
+                !outcome.final_text.contains("arguments") && !outcome.final_text.contains("edit"),
+                "a cut tool call must not be stored as the answer: {:?}",
+                outcome.final_text
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[tokio::test]
+    async fn run_prompt_redacts_secret_in_partial_on_transport_fault() {
+        struct SecretThenFailTransport;
+
+        #[async_trait::async_trait]
+        impl LlmTransport for SecretThenFailTransport {
+            async fn complete(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+            ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "unused".to_owned(),
+                })
+            }
+
+            async fn stream(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                _cancel: CancelToken,
+            ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+                Err(crate::LlmError::TransportFailed {
+                    detail: "stream() should not be called".to_owned(),
+                })
+            }
+
+            async fn stream_events(
+                &self,
+                _account: &AccountHandle,
+                _req: LlmRequest,
+                cancel: CancelToken,
+            ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+                let (tx, rx) = tokio::sync::mpsc::channel(8);
+                tokio::spawn(async move {
+                    let parts = [
+                        "The key is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 now. ".to_owned(),
+                        "More visible text before the drop. ".to_owned(),
+                    ];
+                    for (idx, part) in parts.into_iter().enumerate() {
+                        let _ = tx
+                            .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                                seq: idx as u64 + 1,
+                                text_delta: part,
+                                done: false,
+                                usage: None,
+                            })))
+                            .await;
+                    }
+                    let _ = tx
+                        .send(Err(crate::LlmError::TransportFailed {
+                            detail: "connection reset by peer".to_owned(),
+                        }))
+                        .await;
+                });
+                Ok(crate::AgentStreamHandle::new(rx, cancel))
+            }
+
+            async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), crate::LlmError> {
+                Ok(())
+            }
+        }
+
+        let root = temp_dir("secret-halt");
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner = AgentLoopRunner::new(SecretThenFailTransport, cfg)
+            .unwrap_or_else(|e| panic!("runner init: {e}"));
+        let outcome = runner
+            .run_prompt("hi", CancelToken::new(), |_ev| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+        assert!(outcome.halted, "expected a halted turn");
+        // The kept partial takes the same redaction path as a normal answer.
+        assert!(
+            !outcome
+                .final_text
+                .contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
+            "secret leaked in kept partial: {:?}",
+            outcome.final_text
+        );
+        assert!(
+            outcome.final_text.contains("[REDACTED:SRX]"),
+            "kept partial should show the redaction marker: {:?}",
+            outcome.final_text
+        );
+        assert!(
+            !outcome.final_text.is_empty(),
+            "stored final_text must keep the streamed partial"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

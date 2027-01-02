@@ -3162,7 +3162,9 @@ impl DaemonRuntime {
             let piece = if assistant.is_empty() {
                 note.to_owned()
             } else {
-                format!("\n{note}")
+                // A blank line separates the partial answer the user saw from the
+                // failure note, so the kept text and the note read as two parts.
+                format!("\n\n{note}")
             };
             assistant.push_str(&piece);
             if streamed_live {

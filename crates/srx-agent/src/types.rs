@@ -2034,7 +2034,7 @@ impl LlmTransport for LoopbackProxyTransport {
                 head.push_str(&line);
             }
 
-            let (status, is_chunked, _content_length) = match parse_http_response_head(&head) {
+            let (status, is_chunked, content_length) = match parse_http_response_head(&head) {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     let _ = tx.send(Err(e)).await;
@@ -2077,6 +2077,13 @@ impl LlmTransport for LoopbackProxyTransport {
                 estimated_usd_micros: 0,
             };
             let mut finish_reason = FinishReason::Stop;
+            // A clean end arrives as `[DONE]`, `message_stop`, or a non-null
+            // `finish_reason`/`stop_reason` value; `saw_finish_value` records that.
+            // `saw_finish_key` records that the server uses the `finish_reason`
+            // field at all (it sent it, even as null), which tells a cut
+            // connection-close stream apart from a markerless clean close (#2136).
+            let mut saw_finish_value = false;
+            let mut saw_finish_key = false;
             let mut chunk_rem = 0usize;
             let mut chunk_eof = false;
             let mut pending = Vec::new();
@@ -2107,19 +2114,38 @@ impl LlmTransport for LoopbackProxyTransport {
                 let line = match line_res {
                     Ok(Some(l)) => l,
                     Ok(None) => {
-                        // The connection closed. A close after at least one valid
-                        // data frame is the end of a Connection-close stream, even
-                        // without `[DONE]`: deliver what arrived. A close before any
-                        // data frame means the model sent no reply.
-                        if saw_data {
-                            break;
+                        // The body ended. Chunked framing (a missing zero chunk
+                        // fails earlier in the reader) and Content-Length both prove
+                        // a complete body, so deliver what arrived. With
+                        // connection-close framing the end is ambiguous: if the
+                        // server showed it uses `finish_reason` (it sent the field,
+                        // even as null) but closed before any value and without
+                        // `[DONE]` or `message_stop`, the stream was cut mid-answer
+                        // (issue #2136), so report a transport error. A server that
+                        // never sends the field ends a complete answer by closing,
+                        // so deliver. A close before any data means no reply.
+                        if !saw_data {
+                            let _ = tx
+                                .send(Err(LlmError::TransportFailed {
+                                    detail: "stream closed before any reply".to_owned(),
+                                }))
+                                .await;
+                            return;
                         }
-                        let _ = tx
-                            .send(Err(LlmError::TransportFailed {
-                                detail: "stream closed before any reply".to_owned(),
-                            }))
-                            .await;
-                        return;
+                        if !is_chunked
+                            && content_length.is_none()
+                            && saw_finish_key
+                            && !saw_finish_value
+                        {
+                            let _ = tx
+                                .send(Err(LlmError::TransportFailed {
+                                    detail: "stream closed before [DONE] or a finish_reason"
+                                        .to_owned(),
+                                }))
+                                .await;
+                            return;
+                        }
+                        break;
                     }
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
@@ -2152,16 +2178,19 @@ impl LlmTransport for LoopbackProxyTransport {
                 if tool_acc.ingest_sse_value(&val) {
                     finish_reason = FinishReason::ToolUse;
                 }
-                if let Some(fr) = val
+                if let Some(fr_node) = val
                     .pointer("/choices/0/finish_reason")
                     .or_else(|| val.pointer("/delta/stop_reason"))
-                    .and_then(serde_json::Value::as_str)
                 {
-                    finish_reason = match fr {
-                        "tool_calls" | "tool_use" => FinishReason::ToolUse,
-                        "length" | "max_tokens" => FinishReason::Length,
-                        _ => finish_reason,
-                    };
+                    saw_finish_key = true;
+                    if let Some(fr) = fr_node.as_str() {
+                        saw_finish_value = true;
+                        finish_reason = match fr {
+                            "tool_calls" | "tool_use" => FinishReason::ToolUse,
+                            "length" | "max_tokens" => FinishReason::Length,
+                            _ => finish_reason,
+                        };
+                    }
                 }
                 let before = usage.clone();
                 merge_loopback_usage(&mut usage, &val);
