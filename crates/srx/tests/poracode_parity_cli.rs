@@ -2193,7 +2193,7 @@ mod unix_mcp_live_tests {
             .as_str()
             .ok_or("missing annotation_id")?
             .to_owned();
-        let comments = r_add[1]["result"]["structuredContent"]
+        let comments = r_add[1]["result"]["structuredContent"]["items"]
             .as_array()
             .ok_or("diff_comment.list missing array")?;
         assert!(
