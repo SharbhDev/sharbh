@@ -3151,7 +3151,7 @@ fn render_roam_overlay(
             }
         )),
         Line::from(
-            "Keys: Tab/←/→ Tab | ↑/↓ Select | 1-6 Jump | a All/Content | m Mode | Esc Close",
+            "Keys: Tab/←/→ Tab | ↑/↓ Select | 1-6 Jump | a All/Content | m Mode | r Sync | Esc Close",
         ),
         Line::from(""),
     ];
@@ -3306,7 +3306,7 @@ fn render_roam_overlay(
                 }
             }
             lines.push(Line::from(
-                "Commands: /inbox approve <id> [role] [receipt] | /inbox decline <id>",
+                "Keys: y Approve | n Decline | /inbox approve <id> [role] [receipt]",
             ));
         }
         crate::app::RoamOverlayTab::Plugins => {
@@ -3319,16 +3319,21 @@ fn render_roam_overlay(
                     "  (no plugins hydrated; run /plugins list with --state-dir)",
                 ));
             } else {
-                for p in app.roam.plugins.iter().take(16) {
+                for (idx, p) in app.roam.plugins.iter().take(16).enumerate() {
+                    let sel = if idx == app.roam.selected_plugin_idx {
+                        ">"
+                    } else {
+                        " "
+                    };
                     let on = if p.enabled { "on" } else { "off" };
                     lines.push(Line::from(app.scrub_single_line(&format!(
-                        "  {} [{:?} · {:?} · {on}] {}",
+                        "{sel} {} [{:?} · {:?} · {on}] {}",
                         p.name, p.source, p.verdict, p.title
                     ))));
                 }
             }
             lines.push(Line::from(
-                "Commands: /plugins on <name> | /plugins off <name> | /apply",
+                "Keys: Space/Enter Toggle | r Apply | /plugins on|off <name>",
             ));
         }
         crate::app::RoamOverlayTab::Docs => {
@@ -3339,14 +3344,23 @@ fn render_roam_overlay(
                     docs.headings.len(),
                     docs.body.len()
                 )));
-                if !docs.body.is_empty() {
+                if app.roam.active_doc_outline && !docs.headings.is_empty() {
+                    for h in docs.headings.iter().take(14) {
+                        lines.push(Line::from(app.scrub_single_line(h)));
+                    }
+                } else if !docs.body.is_empty() {
                     for ln in docs.body.lines().take(14) {
                         lines.push(Line::from(app.scrub_single_line(ln)));
                     }
                 } else {
-                    for d in docs.docs.iter().take(14) {
+                    for (idx, d) in docs.docs.iter().take(14).enumerate() {
+                        let sel = if idx == app.roam.selected_doc_idx {
+                            ">"
+                        } else {
+                            " "
+                        };
                         lines.push(Line::from(app.scrub_single_line(&format!(
-                            "  {} — {} ({})",
+                            "{sel} {} — {} ({})",
                             d.id, d.title, d.state
                         ))));
                     }
@@ -3356,8 +3370,16 @@ fn render_roam_overlay(
                     "  (no docs hydrated; run /docs with --state-dir)",
                 ));
             }
-            lines.push(Line::from("Commands: /docs <id> | /docs <id> --outline"));
+            lines.push(Line::from(
+                "Keys: Enter Open | o Outline | Backspace Index | /docs <id>",
+            ));
         }
+    }
+    if let Some(ref notice) = app.roam.last_notice {
+        lines.insert(
+            3,
+            Line::from(app.scrub_single_line(&format!("Status: {notice}"))),
+        );
     }
     ("Pi Roam Workspace (Esc to close)", lines)
 }

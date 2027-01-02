@@ -1171,6 +1171,10 @@ pub struct TuiRoamState {
     pub docs: Option<srx_proto::RoamDocsResp>,
     pub selected_place_idx: usize,
     pub selected_inbox_idx: usize,
+    pub selected_plugin_idx: usize,
+    pub selected_doc_idx: usize,
+    pub active_doc_id: Option<String>,
+    pub active_doc_outline: bool,
     pub last_notice: Option<String>,
 }
 
@@ -1198,6 +1202,10 @@ impl Default for TuiRoamState {
             docs: None,
             selected_place_idx: 0,
             selected_inbox_idx: 0,
+            selected_plugin_idx: 0,
+            selected_doc_idx: 0,
+            active_doc_id: None,
+            active_doc_outline: false,
             last_notice: None,
         }
     }
@@ -1252,6 +1260,28 @@ impl TuiRoamState {
         }
         self.selected_inbox_idx =
             (self.selected_inbox_idx as isize + delta).rem_euclid(len as isize) as usize;
+    }
+
+    /// Selects a Plugin row relative to the current index (wrapping around).
+    pub fn select_plugin_by_delta(&mut self, delta: isize) {
+        let len = self.plugins.len();
+        if len == 0 {
+            self.selected_plugin_idx = 0;
+            return;
+        }
+        self.selected_plugin_idx =
+            (self.selected_plugin_idx as isize + delta).rem_euclid(len as isize) as usize;
+    }
+
+    /// Selects a Docs index entry relative to the current index (wrapping around).
+    pub fn select_doc_by_delta(&mut self, delta: isize) {
+        let len = self.docs.as_ref().map_or(0, |d| d.docs.len());
+        if len == 0 {
+            self.selected_doc_idx = 0;
+            return;
+        }
+        self.selected_doc_idx =
+            (self.selected_doc_idx as isize + delta).rem_euclid(len as isize) as usize;
     }
 
     /// Returns the display label for a `roam_chat_mode_default` setting string.

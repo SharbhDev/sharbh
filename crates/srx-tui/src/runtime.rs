@@ -1117,12 +1117,16 @@ pub fn handle_key_event(
                 crate::app::RoamOverlayTab::Places => app.roam.select_place_by_delta(-1),
                 crate::app::RoamOverlayTab::Info => app.roam.cycle_info_tab(-1),
                 crate::app::RoamOverlayTab::Inbox => app.roam.select_inbox_by_delta(-1),
+                crate::app::RoamOverlayTab::Plugins => app.roam.select_plugin_by_delta(-1),
+                crate::app::RoamOverlayTab::Docs => app.roam.select_doc_by_delta(-1),
                 _ => {}
             },
             KeyCode::Down | KeyCode::Char('j') => match tab {
                 crate::app::RoamOverlayTab::Places => app.roam.select_place_by_delta(1),
                 crate::app::RoamOverlayTab::Info => app.roam.cycle_info_tab(1),
                 crate::app::RoamOverlayTab::Inbox => app.roam.select_inbox_by_delta(1),
+                crate::app::RoamOverlayTab::Plugins => app.roam.select_plugin_by_delta(1),
+                crate::app::RoamOverlayTab::Docs => app.roam.select_doc_by_delta(1),
                 _ => {}
             },
             KeyCode::Char('a') if tab == crate::app::RoamOverlayTab::Places => {
@@ -1137,6 +1141,231 @@ pub fn handle_key_event(
                 };
                 app.settings_model.roam_chat_mode_default = next_str.to_owned();
                 app.roam.workspace.chat_mode = next_enum;
+                #[cfg(unix)]
+                if let Some(b) = bridge {
+                    let _ = b.settings_update(&srx_proto::AntigravitySettingsUpdateReq {
+                        roam_chat_mode_default: Some(next_str.to_owned()),
+                        ..srx_proto::AntigravitySettingsUpdateReq::default()
+                    });
+                }
+                app.roam.last_notice = Some(format!("Chat Mode set to {next_str}."));
+            }
+            KeyCode::Char('y') | KeyCode::Char('n') if tab == crate::app::RoamOverlayTab::Inbox => {
+                let decision = if key.code == KeyCode::Char('y') {
+                    "submitted"
+                } else {
+                    "declined"
+                };
+                if let Some(item) = app
+                    .roam
+                    .workspace
+                    .inbox
+                    .get(app.roam.selected_inbox_idx)
+                    .cloned()
+                {
+                    if item.status != "pending" {
+                        app.roam.last_notice = Some(format!(
+                            "Inbox {} already {}.",
+                            item.request_id, item.status
+                        ));
+                    } else {
+                        #[cfg(unix)]
+                        if let Some(b) = bridge {
+                            match b.roam_inbox_respond(&srx_proto::RoamInboxRespondReq {
+                                request_id: item.request_id.clone(),
+                                decision: decision.to_owned(),
+                                is_tv_kiosk: false,
+                                ..srx_proto::RoamInboxRespondReq::default()
+                            }) {
+                                Ok(updated) => {
+                                    app.roam.last_notice = Some(format!(
+                                        "Inbox {}: {}.",
+                                        updated.request_id, updated.status
+                                    ));
+                                    if let Some(slot) = app
+                                        .roam
+                                        .workspace
+                                        .inbox
+                                        .iter_mut()
+                                        .find(|i| i.request_id == updated.request_id)
+                                    {
+                                        *slot = updated;
+                                    }
+                                }
+                                Err(e) => {
+                                    app.roam.last_notice = Some(format!("Inbox error: {e}"));
+                                }
+                            }
+                        } else if let Some(slot) = app
+                            .roam
+                            .workspace
+                            .inbox
+                            .get_mut(app.roam.selected_inbox_idx)
+                        {
+                            slot.status = decision.to_owned();
+                            app.roam.last_notice =
+                                Some(format!("Inbox {}: {decision}.", slot.request_id));
+                        }
+                        #[cfg(not(unix))]
+                        if let Some(slot) = app
+                            .roam
+                            .workspace
+                            .inbox
+                            .get_mut(app.roam.selected_inbox_idx)
+                        {
+                            slot.status = decision.to_owned();
+                            app.roam.last_notice =
+                                Some(format!("Inbox {}: {decision}.", slot.request_id));
+                        }
+                    }
+                }
+            }
+            KeyCode::Char(' ') | KeyCode::Enter if tab == crate::app::RoamOverlayTab::Plugins => {
+                if let Some(row) = app.roam.plugins.get(app.roam.selected_plugin_idx).cloned() {
+                    let next_enabled = !row.enabled;
+                    if !next_enabled && row.required {
+                        app.roam.last_notice = Some(format!(
+                            "Required plugin '{}' cannot be disabled.",
+                            row.name
+                        ));
+                    } else {
+                        #[cfg(unix)]
+                        if let Some(b) = bridge {
+                            match b.roam_plugin_toggle(&srx_proto::RoamPluginToggleReq {
+                                name: row.name.clone(),
+                                enabled: next_enabled,
+                                is_tv_kiosk: false,
+                            }) {
+                                Ok(resp) => {
+                                    if let Ok(list) = b.roam_plugin_list() {
+                                        app.roam.plugins = list.plugins;
+                                    }
+                                    app.roam.last_notice = Some(format!(
+                                        "Plugin {} enabled={}.",
+                                        resp.name, resp.enabled
+                                    ));
+                                }
+                                Err(e) => {
+                                    app.roam.last_notice = Some(format!("Plugin error: {e}"));
+                                }
+                            }
+                        } else if let Some(slot) =
+                            app.roam.plugins.get_mut(app.roam.selected_plugin_idx)
+                        {
+                            slot.enabled = next_enabled;
+                            slot.verdict = if next_enabled {
+                                srx_proto::RoamPluginVerdict::Active
+                            } else {
+                                srx_proto::RoamPluginVerdict::Off
+                            };
+                            app.roam.last_notice =
+                                Some(format!("Plugin {} enabled={next_enabled}.", slot.name));
+                        }
+                        #[cfg(not(unix))]
+                        if let Some(slot) = app.roam.plugins.get_mut(app.roam.selected_plugin_idx) {
+                            slot.enabled = next_enabled;
+                            slot.verdict = if next_enabled {
+                                srx_proto::RoamPluginVerdict::Active
+                            } else {
+                                srx_proto::RoamPluginVerdict::Off
+                            };
+                            app.roam.last_notice =
+                                Some(format!("Plugin {} enabled={next_enabled}.", slot.name));
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('r') if tab == crate::app::RoamOverlayTab::Plugins => {
+                #[cfg(unix)]
+                if let Some(b) = bridge {
+                    match b.roam_plugin_apply() {
+                        Ok(resp) => {
+                            if let Ok(list) = b.roam_plugin_list() {
+                                app.roam.plugins = list.plugins;
+                            }
+                            app.roam.last_notice = Some(format!(
+                                "Applied plugins: {} active, {} off.",
+                                resp.active_count, resp.off_count
+                            ));
+                        }
+                        Err(e) => app.roam.last_notice = Some(format!("Apply error: {e}")),
+                    }
+                } else {
+                    app.roam.last_notice =
+                        Some("Plugin apply requires live daemon (--state-dir).".to_owned());
+                }
+                #[cfg(not(unix))]
+                {
+                    app.roam.last_notice =
+                        Some("Plugin apply requires live daemon (--state-dir).".to_owned());
+                }
+            }
+            KeyCode::Enter if tab == crate::app::RoamOverlayTab::Docs => {
+                if let Some(entry) = app
+                    .roam
+                    .docs
+                    .as_ref()
+                    .and_then(|d| d.docs.get(app.roam.selected_doc_idx))
+                    .cloned()
+                {
+                    app.roam.active_doc_id = Some(entry.id.clone());
+                    #[cfg(unix)]
+                    if let Some(b) = bridge
+                        && let Ok(resp) = b.roam_docs_read(&srx_proto::RoamDocsReq {
+                            doc: Some(entry.id.clone()),
+                            outline: app.roam.active_doc_outline,
+                            section: None,
+                        })
+                    {
+                        app.roam.docs = Some(resp);
+                    }
+                    app.roam.last_notice = Some(format!("Opened doc '{}'.", entry.id));
+                }
+            }
+            KeyCode::Char('o') if tab == crate::app::RoamOverlayTab::Docs => {
+                app.roam.active_doc_outline = !app.roam.active_doc_outline;
+                #[cfg(unix)]
+                if let Some(b) = bridge
+                    && let Some(ref doc_id) = app.roam.active_doc_id
+                    && let Ok(resp) = b.roam_docs_read(&srx_proto::RoamDocsReq {
+                        doc: Some(doc_id.clone()),
+                        outline: app.roam.active_doc_outline,
+                        section: None,
+                    })
+                {
+                    app.roam.docs = Some(resp);
+                }
+                app.roam.last_notice = Some(if app.roam.active_doc_outline {
+                    "Doc view: Outline.".to_owned()
+                } else {
+                    "Doc view: Full.".to_owned()
+                });
+            }
+            KeyCode::Backspace if tab == crate::app::RoamOverlayTab::Docs => {
+                app.roam.active_doc_id = None;
+                app.roam.active_doc_outline = false;
+                #[cfg(unix)]
+                if let Some(b) = bridge
+                    && let Ok(resp) = b.roam_docs_read(&srx_proto::RoamDocsReq::default())
+                {
+                    app.roam.docs = Some(resp);
+                }
+                app.roam.last_notice = Some("Docs index.".to_owned());
+            }
+            KeyCode::Char('r') => {
+                #[cfg(unix)]
+                if let Some(b) = bridge {
+                    hydrate_tui_roam_from_bridge(app, b);
+                    app.roam.last_notice = Some("Synced Roam state.".to_owned());
+                } else {
+                    app.roam.last_notice =
+                        Some("Sync requires live daemon (--state-dir).".to_owned());
+                }
+                #[cfg(not(unix))]
+                {
+                    app.roam.last_notice =
+                        Some("Sync requires live daemon (--state-dir).".to_owned());
+                }
             }
             _ => {}
         }
@@ -11403,9 +11632,16 @@ fn hydrate_tui_roam_from_bridge(app: &mut TuiApp, bridge: &DaemonBridge) {
     }
     if let Ok(resp) = bridge.roam_plugin_list() {
         app.roam.plugins = resp.plugins;
+        if app.roam.selected_plugin_idx >= app.roam.plugins.len() {
+            app.roam.selected_plugin_idx = 0;
+        }
     }
     if let Ok(resp) = bridge.roam_docs_read(&srx_proto::RoamDocsReq::default()) {
+        let len = resp.docs.len();
         app.roam.docs = Some(resp);
+        if app.roam.selected_doc_idx >= len {
+            app.roam.selected_doc_idx = 0;
+        }
     }
 }
 
@@ -15879,5 +16115,145 @@ mod browser_add_to_chat_tests {
                 .all(|l| !l.contains("Unknown command")),
             "custom command must not fall through to unknown command"
         );
+    }
+
+    #[test]
+    fn wave47_roam_overlay_interactive_inbox_plugins_and_docs_keys() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        app.roam.workspace.inbox.push(srx_proto::RoamInboxItemDto {
+            request_id: "r1".to_owned(),
+            session_id: "s1".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamRequestKind::Question,
+            title: "Approve one?".to_owned(),
+            detail_json: String::new(),
+            status: "pending".to_owned(),
+            created_ns: 0,
+            resolved_ns: None,
+        });
+        app.roam.workspace.inbox.push(srx_proto::RoamInboxItemDto {
+            request_id: "r2".to_owned(),
+            session_id: "s1".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamRequestKind::Question,
+            title: "Decline two?".to_owned(),
+            detail_json: String::new(),
+            status: "pending".to_owned(),
+            created_ns: 0,
+            resolved_ns: None,
+        });
+        app.roam.plugins.push(srx_proto::RoamPluginRowDto {
+            name: "core-req".to_owned(),
+            title: "Core".to_owned(),
+            required: true,
+            enabled: true,
+            verdict: srx_proto::RoamPluginVerdict::Active,
+            ..srx_proto::RoamPluginRowDto::default()
+        });
+        app.roam.plugins.push(srx_proto::RoamPluginRowDto {
+            name: "opt-one".to_owned(),
+            title: "Optional".to_owned(),
+            required: false,
+            enabled: true,
+            verdict: srx_proto::RoamPluginVerdict::Active,
+            ..srx_proto::RoamPluginRowDto::default()
+        });
+        app.roam.docs = Some(srx_proto::RoamDocsResp {
+            docs: vec![srx_proto::RoamDocSummaryDto {
+                id: "roam.plugins".to_owned(),
+                title: "Plugins".to_owned(),
+                description: "Guide".to_owned(),
+                state: "ready".to_owned(),
+            }],
+            headings: vec!["# Plugins".to_owned()],
+            body: "Full guide".to_owned(),
+        });
+
+        // Inbox: y approves r1, j selects r2, n declines r2.
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Inbox);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.roam.workspace.inbox[0].status, "submitted");
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.roam.workspace.inbox[1].status, "declined");
+
+        // Plugins: required refuses toggle off; optional toggles cleanly.
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Plugins);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(app.roam.plugins[0].enabled);
+        assert!(
+            app.roam
+                .last_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("cannot be disabled"))
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(!app.roam.plugins[1].enabled);
+
+        // Docs: Enter opens, o toggles outline, Backspace returns to index.
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Docs);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.roam.active_doc_id.as_deref(), Some("roam.plugins"));
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(app.roam.active_doc_outline);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.roam.active_doc_id, None);
+        assert!(!app.roam.active_doc_outline);
     }
 }
