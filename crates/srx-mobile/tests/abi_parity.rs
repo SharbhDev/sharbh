@@ -2596,7 +2596,7 @@ fn native_shells_wire_host_discovery_routes_postcard_tags_and_kiosk_guards()
     assert!(screens_swift.contains("if !store.client.tvKiosk, let hd = store.hostDiscovery"));
     assert!(screens_swift.contains("if !store.client.tvKiosk, let ur = store.hostUsageRollup"));
     assert!(main_kt.contains("is MobileEvent.HostDiscoveryEpochChanged"));
-    assert!(main_kt.contains("if (!tvKiosk)"));
+    assert!(main_kt.contains("if (!client.tvKiosk)"));
     assert!(sharbh_kt.contains("val hd = if (client.tvKiosk) null else hostDiscovery"));
     assert!(sharbh_kt.contains("val ur = if (client.tvKiosk) null else hostUsageRollup"));
 
