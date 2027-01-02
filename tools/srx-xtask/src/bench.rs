@@ -490,6 +490,38 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "budgets" => {
+            let opts = parse_budgets_args(&args[1..])?;
+            let report = run_bench_budgets(repo_root, &opts)?;
+            if opts.as_json {
+                println!("{}", format_budgets_json(&report));
+            } else {
+                println!(
+                    "budgets passed={} os={} arch={} srxd_cold_init_ms={:.2} srxd_startup_median_ms={:.2} srxd_startup_p95_ms={:.2} srxd_idle_rss_mb={:.2} srx_pty_idle_rss_mb={:.2} budget_startup_ms={} budget_srxd_rss_mb={:.2} budget_srx_pty_rss_mb={:.2}",
+                    report.passed,
+                    report.os,
+                    report.arch,
+                    report.srxd_cold_init_ms,
+                    report.srxd_startup_median_ms,
+                    report.srxd_startup_p95_ms,
+                    report.srxd_idle_rss_mb,
+                    report.srx_pty_idle_rss_mb,
+                    report.budget_srxd_startup_ms,
+                    report.budget_srxd_rss_mb,
+                    report.budget_srx_pty_rss_mb,
+                );
+                for failure in &report.failures {
+                    println!("  FAIL: {failure}");
+                }
+            }
+            if let Some(ref out_path) = opts.out_path {
+                write_budgets_receipt(out_path, &report)?;
+            }
+            if !report.passed {
+                return Err(report.failures.join("; "));
+            }
+            Ok(())
+        }
         "cuj1" => crate::cuj1::run(repo_root, &args[1..]),
         "soak" => crate::soak::run(repo_root, &args[1..]),
         "codemode" => run_bench_codemode(repo_root, &args[1..]),
@@ -518,12 +550,12 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         "-h" | "--help" | "help" => {
             println!(
-                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench lane0 [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-warm-ms <ms>] [--max-idle-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
+                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench lane0 [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-warm-ms <ms>] [--max-idle-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench budgets [--release] [--skip-build] [--bin-dir <dir>] [--runs <n>] [--max-srxd-startup-ms <ms>] [--max-srxd-rss-mb <mb>] [--max-srx-pty-rss-mb <mb>] [--out <path>] [--json]\n  cargo xtask bench cuj1 [--release] [--skip-build] [--bin-dir <dir>] [--with-drill] [--out <path>] [--json]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
             );
             Ok(())
         }
         other => Err(format!(
-            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, lane0, cuj1, soak, codemode, or cagebench."
+            "Unknown bench subcommand '{other}'. Use local-16gb, parity, hooks, proof, lane0, budgets, cuj1, soak, codemode, or cagebench."
         )),
     }
 }
@@ -4748,5 +4780,708 @@ pub fn run_bench_lane0(
         idle_rss_kib,
         opts.max_warm_ms,
         opts.max_idle_rss_mb,
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Runtime startup and idle RSS budgets (`sharbh.runtime-budgets-bench/v1`, #1497)
+// ---------------------------------------------------------------------------
+
+pub const BUDGETS_SCHEMA_V1: &str = "sharbh.runtime-budgets-bench/v1";
+pub const BUDGETS_DEFAULT_RUNS: usize = 5;
+pub const BUDGETS_MAX_RUNS: usize = 50;
+pub const BUDGETS_DEFAULT_MAX_SRXD_STARTUP_MS: u64 = 150;
+pub const BUDGETS_DEFAULT_MAX_SRXD_RSS_MB: f64 = 50.0;
+pub const BUDGETS_DEFAULT_MAX_SRX_PTY_RSS_MB: f64 = 15.0;
+const BUDGETS_MAX_STARTUP_CAP_MS: u64 = 60_000;
+const BUDGETS_MAX_RSS_CAP_MB: f64 = 10_000.0;
+const BUDGETS_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const BUDGETS_REAP_TIMEOUT: Duration = Duration::from_secs(2);
+const BUDGETS_RSS_SAMPLES: usize = 5;
+const BUDGETS_RSS_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// CLI options for `cargo xtask bench budgets`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenchBudgetsOpts {
+    pub release: bool,
+    pub skip_build: bool,
+    pub bin_dir: Option<PathBuf>,
+    pub runs: usize,
+    pub max_srxd_startup_ms: u64,
+    pub max_srxd_rss_mb: f64,
+    pub max_srx_pty_rss_mb: f64,
+    pub out_path: Option<PathBuf>,
+    pub as_json: bool,
+}
+
+impl Default for BenchBudgetsOpts {
+    fn default() -> Self {
+        Self {
+            release: false,
+            skip_build: false,
+            bin_dir: None,
+            runs: BUDGETS_DEFAULT_RUNS,
+            max_srxd_startup_ms: BUDGETS_DEFAULT_MAX_SRXD_STARTUP_MS,
+            max_srxd_rss_mb: BUDGETS_DEFAULT_MAX_SRXD_RSS_MB,
+            max_srx_pty_rss_mb: BUDGETS_DEFAULT_MAX_SRX_PTY_RSS_MB,
+            out_path: None,
+            as_json: false,
+        }
+    }
+}
+
+/// Deterministic JSON receipt emitted by `cargo xtask bench budgets`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeBudgetsReport {
+    pub schema: &'static str,
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub srxd_binary: String,
+    pub srx_pty_binary: String,
+    pub startup_runs: usize,
+    pub srxd_cold_init_ms: f64,
+    pub srxd_startup_samples_ms: Vec<f64>,
+    pub srxd_startup_min_ms: f64,
+    pub srxd_startup_median_ms: f64,
+    pub srxd_startup_p95_ms: f64,
+    pub srxd_startup_max_ms: f64,
+    pub srxd_idle_rss_kib: u64,
+    pub srxd_idle_rss_mib: f64,
+    pub srxd_idle_rss_mb: f64,
+    pub srx_pty_idle_rss_kib: u64,
+    pub srx_pty_idle_rss_mib: f64,
+    pub srx_pty_idle_rss_mb: f64,
+    pub budget_srxd_startup_ms: u64,
+    pub budget_srxd_rss_mb: f64,
+    pub budget_srx_pty_rss_mb: f64,
+    pub passed: bool,
+    pub failures: Vec<String>,
+}
+
+/// Parses CLI arguments for `cargo xtask bench budgets`.
+pub fn parse_budgets_args(args: &[String]) -> Result<BenchBudgetsOpts, String> {
+    let mut opts = BenchBudgetsOpts::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let next_val = |idx: &mut usize, flag: &str| -> Result<&str, String> {
+            *idx += 1;
+            let val = args
+                .get(*idx)
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing value for {flag}."))?;
+            if val.is_empty() {
+                return Err(format!("Empty value for {flag}."));
+            }
+            Ok(val)
+        };
+        if arg == "--release" {
+            opts.release = true;
+        } else if arg == "--skip-build" {
+            opts.skip_build = true;
+        } else if arg == "--json" {
+            opts.as_json = true;
+        } else if arg == "--bin-dir" {
+            opts.bin_dir = Some(PathBuf::from(next_val(&mut i, "--bin-dir")?));
+        } else if let Some(val) = arg.strip_prefix("--bin-dir=") {
+            if val.is_empty() {
+                return Err("Empty value for --bin-dir.".to_owned());
+            }
+            opts.bin_dir = Some(PathBuf::from(val));
+        } else if arg == "--out" {
+            opts.out_path = Some(PathBuf::from(next_val(&mut i, "--out")?));
+        } else if let Some(val) = arg.strip_prefix("--out=") {
+            if val.is_empty() {
+                return Err("Empty value for --out.".to_owned());
+            }
+            opts.out_path = Some(PathBuf::from(val));
+        } else if arg == "--runs" {
+            opts.runs = parse_budgets_runs(next_val(&mut i, "--runs")?)?;
+        } else if let Some(val) = arg.strip_prefix("--runs=") {
+            opts.runs = parse_budgets_runs(val)?;
+        } else if arg == "--max-srxd-startup-ms" {
+            opts.max_srxd_startup_ms =
+                parse_budgets_startup_ms(next_val(&mut i, "--max-srxd-startup-ms")?)?;
+        } else if let Some(val) = arg.strip_prefix("--max-srxd-startup-ms=") {
+            opts.max_srxd_startup_ms = parse_budgets_startup_ms(val)?;
+        } else if arg == "--max-srxd-rss-mb" {
+            opts.max_srxd_rss_mb =
+                parse_budgets_rss_mb("--max-srxd-rss-mb", next_val(&mut i, "--max-srxd-rss-mb")?)?;
+        } else if let Some(val) = arg.strip_prefix("--max-srxd-rss-mb=") {
+            opts.max_srxd_rss_mb = parse_budgets_rss_mb("--max-srxd-rss-mb", val)?;
+        } else if arg == "--max-srx-pty-rss-mb" {
+            opts.max_srx_pty_rss_mb = parse_budgets_rss_mb(
+                "--max-srx-pty-rss-mb",
+                next_val(&mut i, "--max-srx-pty-rss-mb")?,
+            )?;
+        } else if let Some(val) = arg.strip_prefix("--max-srx-pty-rss-mb=") {
+            opts.max_srx_pty_rss_mb = parse_budgets_rss_mb("--max-srx-pty-rss-mb", val)?;
+        } else {
+            return Err(format!(
+                "Unknown flag '{arg}' for bench budgets. Use --release, --skip-build, --bin-dir <dir>, --runs <n>, --max-srxd-startup-ms <ms>, --max-srxd-rss-mb <mb>, --max-srx-pty-rss-mb <mb>, --out <path>, or --json."
+            ));
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+fn parse_budgets_runs(raw: &str) -> Result<usize, String> {
+    let val = raw
+        .parse::<usize>()
+        .map_err(|_| format!("Invalid --runs value '{raw}'."))?;
+    if val == 0 || val > BUDGETS_MAX_RUNS {
+        return Err(format!(
+            "--runs must be in 1..={BUDGETS_MAX_RUNS}, got {val}."
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_budgets_startup_ms(raw: &str) -> Result<u64, String> {
+    let val = raw
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid --max-srxd-startup-ms value '{raw}'."))?;
+    if val == 0 || val > BUDGETS_MAX_STARTUP_CAP_MS {
+        return Err(format!(
+            "--max-srxd-startup-ms must be in 1..={BUDGETS_MAX_STARTUP_CAP_MS}, got {val}."
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_budgets_rss_mb(flag: &str, raw: &str) -> Result<f64, String> {
+    let val = raw
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid {flag} value '{raw}'."))?;
+    if !val.is_finite() || val <= 0.0 || val > BUDGETS_MAX_RSS_CAP_MB {
+        return Err(format!(
+            "{flag} must be finite and in (0, {BUDGETS_MAX_RSS_CAP_MB}], got '{raw}'."
+        ));
+    }
+    Ok(val)
+}
+
+/// Evaluates `srxd` startup, `srxd` idle RSS, and `srx-pty` idle RSS against fail-closed budgets.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_runtime_budgets(
+    srxd_binary: String,
+    srx_pty_binary: String,
+    srxd_cold_init_ms: f64,
+    srxd_startup_samples_ms: Vec<f64>,
+    srxd_idle_rss_kib: Option<u64>,
+    srx_pty_idle_rss_kib: Option<u64>,
+    budget_srxd_startup_ms: u64,
+    budget_srxd_rss_mb: f64,
+    budget_srx_pty_rss_mb: f64,
+) -> RuntimeBudgetsReport {
+    let mut failures = Vec::new();
+    let startup_runs = srxd_startup_samples_ms.len();
+    let mut sorted = Vec::with_capacity(startup_runs);
+    for &sample in &srxd_startup_samples_ms {
+        if !sample.is_finite() || sample < 0.0 {
+            failures.push("srxd startup sample was non-finite or negative".to_owned());
+        } else {
+            sorted.push(sample);
+        }
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+
+    let (srxd_startup_min_ms, srxd_startup_median_ms, srxd_startup_p95_ms, srxd_startup_max_ms) =
+        if sorted.is_empty() {
+            failures.push("no valid srxd startup latency samples collected".to_owned());
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            let n = sorted.len();
+            let min = sorted[0];
+            let max = sorted[n - 1];
+            let mid = n / 2;
+            let median = if n % 2 == 1 {
+                sorted[mid]
+            } else {
+                (sorted[mid - 1] + sorted[mid]) / 2.0
+            };
+            let p95_idx = ((n as f64) * 0.95).ceil() as usize;
+            let p95 = sorted[p95_idx.saturating_sub(1).min(n - 1)];
+            (min, median, p95, max)
+        };
+
+    if !sorted.is_empty()
+        && !matches!(
+            srxd_startup_median_ms.partial_cmp(&(budget_srxd_startup_ms as f64)),
+            Some(std::cmp::Ordering::Less)
+        )
+    {
+        failures.push(format!(
+            "srxd median startup {srxd_startup_median_ms:.2} ms >= budget {budget_srxd_startup_ms} ms"
+        ));
+    }
+
+    let eval_rss =
+        |label: &str, kib_opt: Option<u64>, budget_mb: f64, errs: &mut Vec<String>| match kib_opt {
+            Some(k) if k > 0 => {
+                let mib = k as f64 / 1_024.0;
+                let mb = (k as f64 * 1_024.0) / 1_000_000.0;
+                if !matches!(mb.partial_cmp(&budget_mb), Some(std::cmp::Ordering::Less)) {
+                    errs.push(format!(
+                        "{label} idle RSS {mb:.2} MB >= budget {budget_mb:.2} MB"
+                    ));
+                }
+                (k, mib, mb)
+            }
+            _ => {
+                errs.push(format!("{label} idle RSS could not be sampled"));
+                (0, 0.0, 0.0)
+            }
+        };
+
+    let (srxd_idle_rss_kib, srxd_idle_rss_mib, srxd_idle_rss_mb) =
+        eval_rss("srxd", srxd_idle_rss_kib, budget_srxd_rss_mb, &mut failures);
+    let (srx_pty_idle_rss_kib, srx_pty_idle_rss_mib, srx_pty_idle_rss_mb) = eval_rss(
+        "srx-pty",
+        srx_pty_idle_rss_kib,
+        budget_srx_pty_rss_mb,
+        &mut failures,
+    );
+
+    let passed = failures.is_empty();
+    RuntimeBudgetsReport {
+        schema: BUDGETS_SCHEMA_V1,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        srxd_binary,
+        srx_pty_binary,
+        startup_runs,
+        srxd_cold_init_ms: if srxd_cold_init_ms.is_finite() && srxd_cold_init_ms >= 0.0 {
+            srxd_cold_init_ms
+        } else {
+            0.0
+        },
+        srxd_startup_samples_ms,
+        srxd_startup_min_ms,
+        srxd_startup_median_ms,
+        srxd_startup_p95_ms,
+        srxd_startup_max_ms,
+        srxd_idle_rss_kib,
+        srxd_idle_rss_mib,
+        srxd_idle_rss_mb,
+        srx_pty_idle_rss_kib,
+        srx_pty_idle_rss_mib,
+        srx_pty_idle_rss_mb,
+        budget_srxd_startup_ms,
+        budget_srxd_rss_mb,
+        budget_srx_pty_rss_mb,
+        passed,
+        failures,
+    }
+}
+
+/// Formats a [`RuntimeBudgetsReport`] as compact deterministic JSON.
+pub fn format_budgets_json(r: &RuntimeBudgetsReport) -> String {
+    let samples = r
+        .srxd_startup_samples_ms
+        .iter()
+        .map(|v| format!("{v:.3}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let failures = r
+        .failures
+        .iter()
+        .map(|f| json_quote(f))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"schema\":{},\"os\":{},\"arch\":{},\"srxd_binary\":{},\"srx_pty_binary\":{},\"startup_runs\":{},\"srxd_cold_init_ms\":{:.3},\"srxd_startup_samples_ms\":[{samples}],\"srxd_startup_min_ms\":{:.3},\"srxd_startup_median_ms\":{:.3},\"srxd_startup_p95_ms\":{:.3},\"srxd_startup_max_ms\":{:.3},\"srxd_idle_rss_kib\":{},\"srxd_idle_rss_mib\":{:.3},\"srxd_idle_rss_mb\":{:.3},\"srx_pty_idle_rss_kib\":{},\"srx_pty_idle_rss_mib\":{:.3},\"srx_pty_idle_rss_mb\":{:.3},\"budget_srxd_startup_ms\":{},\"budget_srxd_rss_mb\":{:.3},\"budget_srx_pty_rss_mb\":{:.3},\"passed\":{},\"failures\":[{failures}]}}",
+        json_quote(r.schema),
+        json_quote(r.os),
+        json_quote(r.arch),
+        json_quote(&r.srxd_binary),
+        json_quote(&r.srx_pty_binary),
+        r.startup_runs,
+        r.srxd_cold_init_ms,
+        r.srxd_startup_min_ms,
+        r.srxd_startup_median_ms,
+        r.srxd_startup_p95_ms,
+        r.srxd_startup_max_ms,
+        r.srxd_idle_rss_kib,
+        r.srxd_idle_rss_mib,
+        r.srxd_idle_rss_mb,
+        r.srx_pty_idle_rss_kib,
+        r.srx_pty_idle_rss_mib,
+        r.srx_pty_idle_rss_mb,
+        r.budget_srxd_startup_ms,
+        r.budget_srxd_rss_mb,
+        r.budget_srx_pty_rss_mb,
+        r.passed,
+    )
+}
+
+/// Atomically writes a [`RuntimeBudgetsReport`] JSON file, refusing symlink or non-file targets.
+pub fn write_budgets_receipt(out_path: &Path, report: &RuntimeBudgetsReport) -> Result<(), String> {
+    match std::fs::symlink_metadata(out_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "Refusing to overwrite symlink or non-regular file {}",
+                out_path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot stat {}: {e}", out_path.display())),
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    }
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".bench-budgets.tmp.{}.{seq}", std::process::id()));
+    let content = format!("{}\n", format_budgets_json(report));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("Cannot create {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    std::fs::rename(&tmp_path, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "Cannot move {} to {}: {e}",
+            tmp_path.display(),
+            out_path.display()
+        )
+    })
+}
+
+fn create_short_budgets_temp_dir(tag: &str) -> Result<(Lane0TempGuard, PathBuf), String> {
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = if cfg!(unix) {
+        let tmp = std::env::temp_dir();
+        if tmp.display().to_string().len() <= 40 {
+            tmp
+        } else {
+            PathBuf::from("/tmp")
+        }
+    } else {
+        std::env::temp_dir()
+    };
+    let root = base.join(format!("srx-{tag}-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("Cannot create temp dir {}: {e}", root.display()))?;
+    Ok((Lane0TempGuard(root.clone()), root))
+}
+
+fn invoke_srxd_once_ready(
+    srxd_bin: &Path,
+    state: &Path,
+    ws: &Path,
+    label: &str,
+) -> Result<f64, String> {
+    let mut cmd = Command::new(srxd_bin);
+    cmd.args(["--state-dir"])
+        .arg(state)
+        .args(["--workspace"])
+        .arg(ws)
+        .args(["--egress", "airgap", "--once-ready-print"]);
+    let started = Instant::now();
+    let out = run_cmd_bounded(
+        &mut cmd,
+        LANE0_RUN_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )?;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    if !out.status.success() {
+        return Err(format!(
+            "srxd --once-ready-print {label} exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !stdout.contains("\"proto_major\"") {
+        return Err(format!(
+            "srxd --once-ready-print {label} emitted unexpected stdout: {}",
+            stdout.trim()
+        ));
+    }
+    Ok(elapsed_ms)
+}
+
+fn measure_srxd_startup_ms(srxd_bin: &Path, runs: usize) -> Result<(f64, Vec<f64>), String> {
+    let (_guard, root) = create_short_budgets_temp_dir("b1")?;
+    let ws = root.join("w");
+    let state = root.join("s");
+    std::fs::create_dir_all(&ws)
+        .map_err(|e| format!("Cannot create workspace dir {}: {e}", ws.display()))?;
+    std::fs::create_dir_all(&state)
+        .map_err(|e| format!("Cannot create state dir {}: {e}", state.display()))?;
+    // Initialize SQLite stores and warm OS binary scan once before timing daemon startups.
+    let cold_init_ms = invoke_srxd_once_ready(srxd_bin, &state, &ws, "cold-init")?;
+    let mut samples = Vec::with_capacity(runs);
+    for idx in 0..runs {
+        samples.push(invoke_srxd_once_ready(
+            srxd_bin,
+            &state,
+            &ws,
+            &format!("run {idx}"),
+        )?);
+    }
+    Ok((cold_init_ms, samples))
+}
+
+fn sample_srxd_idle_rss_kib(srxd_bin: &Path) -> Result<Option<u64>, String> {
+    let (_guard, root) = create_short_budgets_temp_dir("b2")?;
+    let state = root.join("s");
+    let ws = root.join("w");
+    std::fs::create_dir_all(&state)
+        .map_err(|e| format!("Cannot create state dir {}: {e}", state.display()))?;
+    std::fs::create_dir_all(&ws)
+        .map_err(|e| format!("Cannot create workspace dir {}: {e}", ws.display()))?;
+
+    let mut child = Command::new(srxd_bin)
+        .args(["--state-dir"])
+        .arg(&state)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["--egress", "airgap"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn srxd: {e}"))?;
+    let pid = child.id();
+
+    let deadline = Instant::now() + BUDGETS_READY_TIMEOUT;
+    let client_sock = state.join("client.sock");
+    let ready_ok = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut err_buf = String::new();
+            if let Some(stderr) = child.stderr.take() {
+                let _ = stderr.take(4096).read_to_string(&mut err_buf);
+            }
+            return Err(format!(
+                "srxd exited early with {status}: {}",
+                err_buf.trim()
+            ));
+        }
+        #[cfg(unix)]
+        if client_sock.exists() {
+            break true;
+        }
+        #[cfg(not(unix))]
+        if Instant::now()
+            >= deadline
+                .checked_sub(Duration::from_millis(4_500))
+                .unwrap_or(deadline)
+        {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(15));
+    };
+
+    let mut max_kib: Option<u64> = None;
+    if ready_ok {
+        for idx in 0..BUDGETS_RSS_SAMPLES {
+            if let Some(kib) = crate::soak::probe_process_rss_kib(pid)
+                && kib > 0
+            {
+                max_kib = Some(max_kib.map_or(kib, |prev| prev.max(kib)));
+            }
+            if idx + 1 < BUDGETS_RSS_SAMPLES {
+                thread::sleep(BUDGETS_RSS_SAMPLE_INTERVAL);
+            }
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    if !ready_ok {
+        return Err("Timed out waiting for srxd readiness socket.".to_owned());
+    }
+    Ok(max_kib)
+}
+
+fn sample_srx_pty_idle_rss_kib(srx_pty_bin: &Path) -> Result<Option<u64>, String> {
+    let mut child = Command::new(srx_pty_bin)
+        .arg("--soak-serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn srx-pty --soak-serve: {e}"))?;
+    let pid = child.id();
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to capture srx-pty stdin.".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture srx-pty stdout.".to_owned())?;
+
+    stdin
+        .write_all(b"1\n")
+        .and_then(|()| stdin.flush())
+        .map_err(|e| format!("Failed to write srx-pty warm-up request: {e}"))?;
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let _reader = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                let _ = ready_tx.send(Err("srx-pty --soak-serve exited before reply.".to_owned()));
+            }
+            Ok(_) if line.contains("\"passed\":true") => {
+                let _ = ready_tx.send(Ok(()));
+            }
+            Ok(_) => {
+                let _ = ready_tx.send(Err(format!(
+                    "Unexpected srx-pty --soak-serve reply: {}",
+                    line.trim()
+                )));
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("Failed reading srx-pty stdout: {e}")));
+            }
+        }
+    });
+
+    let ready_res = ready_rx
+        .recv_timeout(BUDGETS_READY_TIMEOUT)
+        .map_err(|_| "Timed out waiting for srx-pty --soak-serve readiness.".to_owned())?;
+
+    let mut max_kib: Option<u64> = None;
+    if ready_res.is_ok() {
+        for idx in 0..BUDGETS_RSS_SAMPLES {
+            if let Some(kib) = crate::soak::probe_process_rss_kib(pid)
+                && kib > 0
+            {
+                max_kib = Some(max_kib.map_or(kib, |prev| prev.max(kib)));
+            }
+            if idx + 1 < BUDGETS_RSS_SAMPLES {
+                thread::sleep(BUDGETS_RSS_SAMPLE_INTERVAL);
+            }
+        }
+    }
+
+    drop(stdin);
+    let reap_deadline = Instant::now() + BUDGETS_REAP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < reap_deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    ready_res?;
+    Ok(max_kib)
+}
+
+/// Builds (unless `--skip-build`) `srxd` and `srx-pty` and enforces startup and idle RSS budgets.
+pub fn run_bench_budgets(
+    repo_root: &Path,
+    opts: &BenchBudgetsOpts,
+) -> Result<RuntimeBudgetsReport, String> {
+    if !opts.skip_build && opts.bin_dir.is_some() {
+        return Err(
+            "--bin-dir requires --skip-build so prebuilt release/dist binaries are verified directly."
+                .to_owned(),
+        );
+    }
+    let profile_dir = if opts.release { "release" } else { "debug" };
+    if !opts.skip_build {
+        let cargo = crate::dispatch::resolved_cargo_program();
+        let path_env = crate::dispatch::enriched_path_env();
+        let mut build_args = vec!["build"];
+        if opts.release {
+            build_args.push("--release");
+        }
+        build_args.extend([
+            "-p", "srxd", "--bin", "srxd", "-p", "srx-pty", "--bin", "srx-pty",
+        ]);
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(&build_args)
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo build for srxd/srx-pty: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "cargo build for srxd/srx-pty exited with {status}."
+            ));
+        }
+    }
+
+    let resolved_dir = match opts.bin_dir.as_deref() {
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        Some(dir) => repo_root.join(dir),
+        None => match std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+            Some(td) => {
+                let target_root = PathBuf::from(td);
+                if target_root.is_absolute() {
+                    target_root.join(profile_dir)
+                } else {
+                    repo_root.join(target_root).join(profile_dir)
+                }
+            }
+            None => repo_root.join("target").join(profile_dir),
+        },
+    };
+    let srxd_bin = bin_in_dir(&resolved_dir, "srxd");
+    let srx_pty_bin = bin_in_dir(&resolved_dir, "srx-pty");
+    if !srxd_bin.is_file() {
+        return Err(format!(
+            "Missing runtime binary '{}'. Re-run without --skip-build.",
+            srxd_bin.display()
+        ));
+    }
+    if !srx_pty_bin.is_file() {
+        return Err(format!(
+            "Missing runtime binary '{}'. Re-run without --skip-build.",
+            srx_pty_bin.display()
+        ));
+    }
+
+    let (cold_init_ms, startup_samples) = measure_srxd_startup_ms(&srxd_bin, opts.runs)?;
+    let srxd_rss_kib = sample_srxd_idle_rss_kib(&srxd_bin)?;
+    let srx_pty_rss_kib = sample_srx_pty_idle_rss_kib(&srx_pty_bin)?;
+
+    Ok(evaluate_runtime_budgets(
+        srxd_bin.display().to_string(),
+        srx_pty_bin.display().to_string(),
+        cold_init_ms,
+        startup_samples,
+        srxd_rss_kib,
+        srx_pty_rss_kib,
+        opts.max_srxd_startup_ms,
+        opts.max_srxd_rss_mb,
+        opts.max_srx_pty_rss_mb,
     ))
 }

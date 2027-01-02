@@ -1,12 +1,15 @@
 use srx_xtask::bench::{
-    BenchEngine, BenchReport, DEFAULT_LLAMA_SERVER_ARGS, LANE0_DEFAULT_MAX_IDLE_RSS_MB,
+    BUDGETS_DEFAULT_MAX_SRX_PTY_RSS_MB, BUDGETS_DEFAULT_MAX_SRXD_RSS_MB,
+    BUDGETS_DEFAULT_MAX_SRXD_STARTUP_MS, BUDGETS_DEFAULT_RUNS, BUDGETS_SCHEMA_V1, BenchEngine,
+    BenchReport, DEFAULT_LLAMA_SERVER_ARGS, LANE0_DEFAULT_MAX_IDLE_RSS_MB,
     LANE0_DEFAULT_MAX_WARM_MS, LANE0_DEFAULT_RUNS, LANE0_SCHEMA_V1, check_expected_json,
     check_semantic_answer, effective_llama_args, evaluate_lane0_budget, evaluate_parity,
-    evaluate_pass, format_lane0_json, format_parity_json, format_report_json, is_debug_build_path,
-    parse_args, parse_bench_report_json, parse_json, parse_lane0_args,
+    evaluate_pass, evaluate_runtime_budgets, format_budgets_json, format_lane0_json,
+    format_parity_json, format_report_json, is_debug_build_path, parse_args,
+    parse_bench_report_json, parse_budgets_args, parse_json, parse_lane0_args,
     parse_macos_time_peak_footprint_mib, parse_macos_time_peak_rss_mib,
     parse_proc_status_vmhwm_mib, parse_proc_vmstat_swap_in_bytes, parse_vm_stat_swap_in_bytes,
-    run_local_16gb, synthesize_json_schema,
+    run_local_16gb, synthesize_json_schema, write_budgets_receipt,
 };
 use srx_xtask::soak::parse_windows_tasklist_rss_kib;
 use std::collections::BTreeMap;
@@ -1200,4 +1203,175 @@ fn parse_windows_tasklist_rss_kib_handles_csv_locales_and_rejects_errors() {
         parse_windows_tasklist_rss_kib("\"srx-verify.exe\",\"1234\",\"Console\",\"1\",\"0 K\"\n"),
         None
     );
+}
+
+#[test]
+fn budgets_arg_parser_validates_flags_and_bounds() {
+    let empty: Vec<String> = Vec::new();
+    let defaults = parse_budgets_args(&empty).unwrap_or_else(|e| panic!("defaults: {e}"));
+    assert!(!defaults.release);
+    assert!(!defaults.skip_build);
+    assert!(defaults.bin_dir.is_none());
+    assert_eq!(defaults.runs, BUDGETS_DEFAULT_RUNS);
+    assert_eq!(
+        defaults.max_srxd_startup_ms,
+        BUDGETS_DEFAULT_MAX_SRXD_STARTUP_MS
+    );
+    assert_eq!(defaults.max_srxd_rss_mb, BUDGETS_DEFAULT_MAX_SRXD_RSS_MB);
+    assert_eq!(
+        defaults.max_srx_pty_rss_mb,
+        BUDGETS_DEFAULT_MAX_SRX_PTY_RSS_MB
+    );
+    assert!(defaults.out_path.is_none());
+    assert!(!defaults.as_json);
+
+    let vec_of = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let custom = parse_budgets_args(&vec_of(&[
+        "--release",
+        "--skip-build",
+        "--bin-dir=target/release",
+        "--runs=7",
+        "--max-srxd-startup-ms=140",
+        "--max-srxd-rss-mb=45.5",
+        "--max-srx-pty-rss-mb=12.5",
+        "--out=budgets.json",
+        "--json",
+    ]))
+    .unwrap_or_else(|e| panic!("custom: {e}"));
+    assert!(custom.release);
+    assert!(custom.skip_build);
+    assert_eq!(custom.bin_dir.as_deref(), Some(Path::new("target/release")));
+    assert_eq!(custom.runs, 7);
+    assert_eq!(custom.max_srxd_startup_ms, 140);
+    assert!((custom.max_srxd_rss_mb - 45.5).abs() < f64::EPSILON);
+    assert!((custom.max_srx_pty_rss_mb - 12.5).abs() < f64::EPSILON);
+    assert_eq!(custom.out_path.as_deref(), Some(Path::new("budgets.json")));
+    assert!(custom.as_json);
+
+    for bad in [
+        &["--runs", "0"][..],
+        &["--runs", "51"][..],
+        &["--max-srxd-startup-ms", "0"][..],
+        &["--max-srxd-rss-mb", "0"][..],
+        &["--max-srx-pty-rss-mb", "NaN"][..],
+        &["--bin-dir="][..],
+        &["--out"][..],
+        &["--unknown"][..],
+    ] {
+        assert!(
+            parse_budgets_args(&vec_of(bad)).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn budgets_evaluator_enforces_startup_and_rss_ceilings_and_fails_closed() {
+    let ok = evaluate_runtime_budgets(
+        "target/release/srxd".to_owned(),
+        "target/release/srx-pty".to_owned(),
+        95.0,
+        vec![25.0, 30.0, 28.0, 32.0, 29.0],
+        Some(20_000),
+        Some(8_000),
+        150,
+        50.0,
+        15.0,
+    );
+    assert!(ok.passed, "{:?}", ok.failures);
+    assert_eq!(ok.schema, BUDGETS_SCHEMA_V1);
+    assert_eq!(ok.srxd_cold_init_ms, 95.0);
+    assert_eq!(ok.srxd_startup_median_ms, 29.0);
+    let json = format_budgets_json(&ok);
+    assert!(parse_json(&json).is_ok(), "invalid budgets JSON: {json}");
+    assert!(json.contains(BUDGETS_SCHEMA_V1), "{json}");
+    assert!(json.contains("\"srxd_cold_init_ms\":95.000"), "{json}");
+
+    let slow = evaluate_runtime_budgets(
+        "srxd".to_owned(),
+        "srx-pty".to_owned(),
+        100.0,
+        vec![140.0, 155.0, 160.0],
+        Some(20_000),
+        Some(8_000),
+        150,
+        50.0,
+        15.0,
+    );
+    assert!(!slow.passed);
+    assert!(
+        slow.failures.iter().any(|f| f.contains("median startup")),
+        "{:?}",
+        slow.failures
+    );
+
+    let heavy = evaluate_runtime_budgets(
+        "srxd".to_owned(),
+        "srx-pty".to_owned(),
+        80.0,
+        vec![20.0],
+        Some(50_000),
+        Some(15_000),
+        150,
+        50.0,
+        15.0,
+    );
+    assert!(!heavy.passed);
+    assert!(heavy.failures.iter().any(|f| f.contains("srxd idle RSS")));
+    assert!(
+        heavy
+            .failures
+            .iter()
+            .any(|f| f.contains("srx-pty idle RSS"))
+    );
+
+    let unsampled = evaluate_runtime_budgets(
+        "srxd".to_owned(),
+        "srx-pty".to_owned(),
+        80.0,
+        vec![20.0],
+        None,
+        Some(0),
+        150,
+        50.0,
+        15.0,
+    );
+    assert!(!unsampled.passed);
+    assert_eq!(unsampled.failures.len(), 2);
+}
+
+#[test]
+fn budgets_receipt_writes_atomically_and_refuses_symlinks() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-w73-budgets-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let out = base.join("report.json");
+    let report = evaluate_runtime_budgets(
+        "srxd".to_owned(),
+        "srx-pty".to_owned(),
+        80.0,
+        vec![25.0],
+        Some(10_000),
+        Some(5_000),
+        150,
+        50.0,
+        15.0,
+    );
+    write_budgets_receipt(&out, &report).unwrap_or_else(|e| panic!("write receipt: {e}"));
+    let body = std::fs::read_to_string(&out).unwrap_or_else(|e| panic!("read receipt: {e}"));
+    assert!(parse_json(body.trim()).is_ok());
+
+    #[cfg(unix)]
+    {
+        let link = base.join("link.json");
+        std::os::unix::fs::symlink(&out, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        assert!(write_budgets_receipt(&link, &report).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }
