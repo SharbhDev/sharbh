@@ -112,6 +112,12 @@ fn print_usage() {
         "  ratchet <check|report|diff|dynamic> [--base <ref>] [--bootstrap] [--as-of YYYY-MM-DD] [--bin-dir <dir>] [--lane0-receipt <path>] [--compile-secs <n>] [--idle-rss-mib <n>] [--json]  Run Composite Surface Ratchet (.srx/ratchet.toml)"
     );
     println!("  tdd verify-range --base <sha> [--offline]  Run trusted Red-First replay judge");
+    println!(
+        "  tdd cdp [--offline] [--runs <N>] [--check-env]  Run headless Chromium Web CDP E2E gate"
+    );
+    println!(
+        "  tdd metrics [--window-days <N>] [--since-ref <ref>] [--base <ref>] [--offline] [--json|--markdown]  Report Phase 4 defect metrics"
+    );
     println!("  check [--offline] --base <sha>  Run local lint, tests, and offline TDD replay");
     println!("  install-hooks          Set core.hooksPath=.githooks");
     println!(

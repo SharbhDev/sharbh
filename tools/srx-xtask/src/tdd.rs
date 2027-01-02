@@ -1235,22 +1235,90 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<u8, String> {
         }
         Some("cdp") => {
             let mut offline = false;
-            for arg in &args[1..] {
-                match arg.as_str() {
+            let mut check_env = false;
+            let mut runs: u32 = 1;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
                     "--offline" => offline = true,
+                    "--check-env" => check_env = true,
+                    "--runs" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| "Missing value for --runs.".to_owned())?;
+                        runs = raw
+                            .parse::<u32>()
+                            .map_err(|_| format!("Invalid --runs integer '{raw}'."))?;
+                    }
                     other => return Err(format!("Unknown tdd cdp argument '{other}'.")),
                 }
+                i += 1;
             }
-            crate::cdp::run_cdp_gate(repo_root, offline)
+            if check_env {
+                crate::cdp::check_cdp_env()
+            } else {
+                crate::cdp::run_cdp_gate_with_runs(repo_root, offline, runs)
+            }
+        }
+        Some("metrics") => {
+            let mut opts = crate::tdd_metrics::MetricsOptions::default();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--window-days" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| "Missing value for --window-days.".to_owned())?;
+                        opts.window_days = raw
+                            .parse::<u32>()
+                            .map_err(|_| format!("Invalid --window-days integer '{raw}'."))?;
+                    }
+                    "--since-ref" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| "Missing value for --since-ref.".to_owned())?;
+                        opts.since_ref = Some(raw.clone());
+                    }
+                    "--base" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| "Missing value for --base.".to_owned())?;
+                        opts.base_ref = raw.clone();
+                    }
+                    "--offline" => opts.offline = true,
+                    "--json" => opts.format = crate::tdd_metrics::MetricsFormat::Json,
+                    "--markdown" => opts.format = crate::tdd_metrics::MetricsFormat::Markdown,
+                    other => return Err(format!("Unknown tdd metrics argument '{other}'.")),
+                }
+                i += 1;
+            }
+            let report = crate::tdd_metrics::collect_metrics(repo_root, &opts)?;
+            let rendered = match opts.format {
+                crate::tdd_metrics::MetricsFormat::Text => {
+                    crate::tdd_metrics::format_text_report(&report)
+                }
+                crate::tdd_metrics::MetricsFormat::Json => {
+                    crate::tdd_metrics::format_json_report(&report)
+                }
+                crate::tdd_metrics::MetricsFormat::Markdown => {
+                    crate::tdd_metrics::format_markdown_report(&report)
+                }
+            };
+            print!("{rendered}");
+            Ok(EXIT_PASS)
         }
         Some("-h" | "--help" | "help") | None => {
             println!(
-                "Usage: cargo xtask tdd <verify-range --base <sha> [--offline] | clippy-ratchet [--offline] | cdp [--offline]>"
+                "Usage: cargo xtask tdd <verify-range --base <sha> [--offline] | clippy-ratchet [--offline] | cdp [--offline] [--runs <N>] [--check-env] | metrics [--window-days <N>] [--since-ref <ref>] [--base <ref>] [--offline] [--json|--markdown]>"
             );
             Ok(EXIT_PASS)
         }
         Some(other) => Err(format!(
-            "Unknown tdd subcommand '{other}'. Use verify-range, clippy-ratchet, or cdp."
+            "Unknown tdd subcommand '{other}'. Use verify-range, clippy-ratchet, cdp, or metrics."
         )),
     }
 }

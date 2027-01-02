@@ -240,3 +240,71 @@ fn prepare_replay_dir_keeps_the_staged_changes_of_the_caller() {
         .collect();
     assert_eq!(names, ["crates"], "the replay dir holds only the base tree");
 }
+
+#[test]
+fn tdd_metrics_counts_non_doc_loc_and_git_defects() {
+    use srx_xtask::tdd_metrics::{
+        MetricsOptions, collect_metrics, format_json_report, format_markdown_report,
+    };
+
+    let repo = TempRepo::new("metrics");
+    repo.write(
+        "crates/srx-demo/src/lib.rs",
+        "// comment line\n\npub fn alpha() -> u32 {\n    42\n}\n",
+    );
+    repo.write("design/notes.md", "# ignored doc\nline 2\nline 3\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "chore: seed repo"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+
+    repo.write(
+        "crates/srx-demo/src/lib.rs",
+        "pub fn alpha() -> u32 {\n    43\n}\n",
+    );
+    repo.git(&["add", "."]);
+    repo.git(&[
+        "commit",
+        "-m",
+        "fix(demo): correct return value",
+        "-m",
+        "Regressed-Commit: 0123456789abcdef",
+    ]);
+
+    repo.write("tools/srx-tool/src/main.rs", "/* block */\nfn main() {}\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "Revert \"feat: risky experiment\""]);
+
+    let opts = MetricsOptions {
+        base_ref: "HEAD".to_owned(),
+        since_ref: Some(base),
+        window_days: 60,
+        offline: true,
+        format: srx_xtask::tdd_metrics::MetricsFormat::Text,
+    };
+    let report = collect_metrics(repo.path(), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.loc.total_files, 2);
+    assert_eq!(report.loc.crates_loc, 3);
+    assert_eq!(report.loc.tools_loc, 1);
+    assert_eq!(report.loc.total_non_doc_loc, 4);
+    assert_eq!(report.git.total_landings, 2);
+    assert_eq!(report.git.fix_commits, 1);
+    assert_eq!(report.git.regressed_commit_trailers, 1);
+    assert_eq!(report.git.revert_commits, 1);
+    assert_eq!(report.git.tracked_escaped_defects, 2);
+    assert_eq!(report.github.status, "offline");
+
+    let json = format_json_report(&report);
+    assert!(json.contains("\"total_non_doc_loc\": 4"));
+    assert!(json.contains("\"tracked_escaped_defects\": 2"));
+    let md = format_markdown_report(&report);
+    assert!(md.contains("| `Regressed-Commit:` trailers | `1` |"));
+}
+
+#[test]
+fn cdp_gate_rejects_zero_and_excessive_runs() {
+    use srx_xtask::cdp::{MAX_CDP_RUNS, run_cdp_gate_with_runs};
+
+    let repo = TempRepo::new("cdp-runs");
+    assert!(run_cdp_gate_with_runs(repo.path(), true, 0).is_err());
+    assert!(run_cdp_gate_with_runs(repo.path(), true, MAX_CDP_RUNS + 1).is_err());
+}
