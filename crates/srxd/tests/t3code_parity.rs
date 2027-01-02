@@ -489,3 +489,193 @@ fn live_worktree_commit_policy_gated_push_and_pr_draft_rpc() {
     let _ = fs::remove_dir_all(&state_allowed);
     let _ = fs::remove_dir_all(&state_airgap);
 }
+
+#[test]
+fn worktree_create_enforces_t3_json_sparse_patterns_and_fails_closed() {
+    let root = temp_dir("t3-sparse-repo");
+    let state = temp_dir("t3-sparse-state");
+    init_git_repo(&root);
+
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    fs::create_dir_all(root.join("keep")).unwrap_or_else(|e| panic!("mkdir keep: {e}"));
+    fs::create_dir_all(root.join("drop")).unwrap_or_else(|e| panic!("mkdir drop: {e}"));
+    fs::create_dir_all(root.join(".t3")).unwrap_or_else(|e| panic!("mkdir .t3: {e}"));
+    fs::write(root.join("keep/a.txt"), "keep\n").unwrap_or_else(|e| panic!("write a: {e}"));
+    fs::write(root.join("drop/b.txt"), "drop\n").unwrap_or_else(|e| panic!("write b: {e}"));
+    fs::write(root.join(".t3/sparse-checkout"), "/keep/\n/t3.json\n")
+        .unwrap_or_else(|e| panic!("write sparse: {e}"));
+    fs::write(
+        root.join("t3.json"),
+        r#"{"worktreeSparsePatternsPath":".t3/sparse-checkout","scripts":[]}"#,
+    )
+    .unwrap_or_else(|e| panic!("write t3.json: {e}"));
+    run_git(&root, &["add", "."]);
+    run_git(&root, &["commit", "-m", "add sparse t3.json"]);
+
+    let store = OrchestrationStore::open(&state, root.clone())
+        .unwrap_or_else(|e| panic!("open store: {e}"));
+    let wt = store
+        .worktree_create(&WorktreeCreateReq {
+            slug: "sparse-ok".to_owned(),
+            branch: Some("feat/sparse-ok".to_owned()),
+            base_ref: Some("HEAD".to_owned()),
+            cow_seed: true,
+        })
+        .unwrap_or_else(|e| panic!("sparse worktree_create: {e}"));
+    let wt_path = Path::new(&wt.path);
+    assert!(wt_path.join("keep/a.txt").is_file());
+    assert!(!wt_path.join("drop/b.txt").exists());
+
+    // Missing sparse pattern file fails closed with no leftover worktree or DB row.
+    fs::write(
+        root.join("t3.json"),
+        r#"{"worktreeSparsePatternsPath":".t3/missing-sparse","scripts":[]}"#,
+    )
+    .unwrap_or_else(|e| panic!("write bad t3.json: {e}"));
+    run_git(&root, &["add", "t3.json"]);
+    run_git(&root, &["commit", "-m", "break sparse path"]);
+
+    assert!(
+        store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "sparse-bad".to_owned(),
+                branch: Some("feat/sparse-bad".to_owned()),
+                base_ref: Some("HEAD".to_owned()),
+                cow_seed: false,
+            })
+            .is_err()
+    );
+    let wts = store
+        .worktree_list()
+        .unwrap_or_else(|e| panic!("worktree_list: {e}"));
+    assert!(!wts.iter().any(|w| w.slug == "sparse-bad"));
+    assert!(!state.join("worktrees/sparse-bad").exists());
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn worktree_create_honors_t3_json_worktree_submodules_and_ignore_repositories() {
+    let root = temp_dir("t3-submod-repo");
+    let state = temp_dir("t3-submod-state");
+    let mod_alpha = temp_dir("t3-mod-alpha");
+    let mod_ignored = temp_dir("t3-mod-ignored");
+    init_git_repo(&root);
+    init_git_repo(&mod_alpha);
+    init_git_repo(&mod_ignored);
+
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    fs::write(mod_alpha.join("alpha.txt"), "alpha\n").unwrap_or_else(|e| panic!("alpha: {e}"));
+    run_git(&mod_alpha, &["add", "alpha.txt"]);
+    run_git(&mod_alpha, &["commit", "-m", "alpha"]);
+
+    fs::write(mod_ignored.join("big.txt"), "big\n").unwrap_or_else(|e| panic!("big: {e}"));
+    run_git(&mod_ignored, &["add", "big.txt"]);
+    run_git(&mod_ignored, &["commit", "-m", "big"]);
+
+    let alpha_url = mod_alpha.to_string_lossy().into_owned();
+    let ignored_url = mod_ignored.to_string_lossy().into_owned();
+    run_git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &alpha_url,
+            "mods/alpha",
+        ],
+    );
+    run_git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &ignored_url,
+            "vendor/big",
+        ],
+    );
+    fs::write(
+        root.join("t3.json"),
+        r#"{"worktreeSubmodules":"none","scripts":[]}"#,
+    )
+    .unwrap_or_else(|e| panic!("write t3 none: {e}"));
+    run_git(&root, &["add", "."]);
+    run_git(&root, &["commit", "-m", "submodules none"]);
+
+    let store = OrchestrationStore::open(&state, root.clone())
+        .unwrap_or_else(|e| panic!("open store: {e}"));
+    let wt_none = store
+        .worktree_create(&WorktreeCreateReq {
+            slug: "wt-sub-none".to_owned(),
+            branch: Some("feat/wt-sub-none".to_owned()),
+            base_ref: Some("HEAD".to_owned()),
+            cow_seed: false,
+        })
+        .unwrap_or_else(|e| panic!("wt_none create: {e}"));
+    assert!(
+        !Path::new(&wt_none.path)
+            .join("mods/alpha/alpha.txt")
+            .exists()
+    );
+    assert!(!Path::new(&wt_none.path).join("vendor/big/big.txt").exists());
+
+    fs::write(
+        root.join("t3.json"),
+        r#"{"worktreeSubmodules":"top-level","ignoreRepositories":["vendor/big"],"scripts":[]}"#,
+    )
+    .unwrap_or_else(|e| panic!("write t3 top-level: {e}"));
+    run_git(&root, &["add", "t3.json"]);
+    run_git(&root, &["commit", "-m", "submodules top-level with ignore"]);
+
+    let wt_top = store
+        .worktree_create(&WorktreeCreateReq {
+            slug: "wt-sub-top".to_owned(),
+            branch: Some("feat/wt-sub-top".to_owned()),
+            base_ref: Some("HEAD".to_owned()),
+            cow_seed: false,
+        })
+        .unwrap_or_else(|e| panic!("wt_top create: {e}"));
+    assert!(
+        Path::new(&wt_top.path)
+            .join("mods/alpha/alpha.txt")
+            .is_file()
+    );
+    assert!(!Path::new(&wt_top.path).join("vendor/big/big.txt").exists());
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+    let _ = fs::remove_dir_all(&mod_alpha);
+    let _ = fs::remove_dir_all(&mod_ignored);
+}

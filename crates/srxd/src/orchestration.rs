@@ -482,11 +482,24 @@ impl OrchestrationStore {
         let is_git_repo = self.workspace_root.join(".git").exists();
         let branch_existed_before = is_git_repo && self.git_branch_exists(&branch);
         if is_git_repo {
+            let t3_lifecycle = load_committed_t3_lifecycle(&self.workspace_root, &base_ref)?;
+            let sparse_patterns = match t3_lifecycle
+                .as_ref()
+                .and_then(|p| p.worktree_sparse_patterns_path.as_deref())
+            {
+                Some(rel) => Some(load_committed_sparse_patterns(
+                    &self.workspace_root,
+                    &base_ref,
+                    rel,
+                )?),
+                None => None,
+            };
+            let use_sparse = sparse_patterns.is_some();
             let has_submodules = self.workspace_root.join(".gitmodules").exists();
-            let use_cow_checkout = req.cow_seed && !has_submodules;
+            let use_cow_checkout = req.cow_seed && !has_submodules && !use_sparse;
             let mut cmd = hardened_git_command(&self.workspace_root);
             cmd.arg("worktree").arg("add");
-            if use_cow_checkout {
+            if use_cow_checkout || use_sparse {
                 cmd.arg("--no-checkout");
             }
             cmd.arg("-b")
@@ -513,7 +526,12 @@ impl OrchestrationStore {
                 self.cleanup_failed_git_worktree(&target_path, &branch, branch_existed_before);
                 return Err(DaemonError::Io(format!("git worktree add: {stderr}")));
             }
-            if use_cow_checkout {
+            if let Some(ref patterns) = sparse_patterns {
+                if let Err(err) = apply_worktree_sparse_checkout(&target_path, patterns) {
+                    self.cleanup_failed_git_worktree(&target_path, &branch, branch_existed_before);
+                    return Err(err);
+                }
+            } else if use_cow_checkout {
                 let cow_ok = seed_git_worktree_cow(&self.workspace_root, &target_path, &base_ref);
                 let mut read_tree_ok = false;
                 if cow_ok {
@@ -585,6 +603,17 @@ impl OrchestrationStore {
                         )));
                     }
                 }
+            }
+            if let Some(ref plan) = t3_lifecycle
+                && let Err(err) = apply_t3_worktree_submodules(
+                    &self.workspace_root,
+                    &target_path,
+                    plan.worktree_submodules,
+                    &plan.ignore_repositories,
+                )
+            {
+                self.cleanup_failed_git_worktree(&target_path, &branch, branch_existed_before);
+                return Err(err);
             }
             apply_committed_worktreeinclude(&self.workspace_root, &target_path);
         } else if req.cow_seed {
@@ -4641,6 +4670,311 @@ fn has_symlink_component(root: &Path, rel: &str) -> bool {
         }
     }
     false
+}
+
+/// Loads and validates committed `t3.json` lifecycle rules at `base_ref`.
+fn load_committed_t3_lifecycle(
+    src_root: &Path,
+    base_ref: &str,
+) -> Result<Option<srx_kernel::WorktreeLifecyclePlan>, DaemonError> {
+    let mut cmd = hardened_git_command(src_root);
+    cmd.args(["show", &format!("{base_ref}:t3.json")]);
+    let out = run_command_bounded(
+        &mut cmd,
+        "git show t3.json",
+        None,
+        GIT_READ_TIMEOUT,
+        srx_kernel::MAX_T3_CONFIG_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    if out.stdout_truncated {
+        return Err(DaemonError::BadRequest(format!(
+            "t3.json at {base_ref} exceeds size cap"
+        )));
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| {
+        DaemonError::BadRequest(format!("t3.json at {base_ref} is not valid UTF-8"))
+    })?;
+    let report =
+        srx_kernel::import_t3_json(text, srx_kernel::WorkspaceTrustDecision::Restricted)
+            .map_err(|e| DaemonError::BadRequest(format!("invalid t3.json at {base_ref}: {e}")))?;
+    Ok(Some(report.lifecycle))
+}
+
+/// Loads and validates a committed non-cone sparse-checkout pattern file at `base_ref`.
+fn load_committed_sparse_patterns(
+    src_root: &Path,
+    base_ref: &str,
+    rel_path: &str,
+) -> Result<String, DaemonError> {
+    const MAX_SPARSE_PATTERNS_BYTES: usize = 64 * 1024;
+    let mut cmd = hardened_git_command(src_root);
+    cmd.args(["show", &format!("{base_ref}:{rel_path}")]);
+    let out = run_command_bounded(
+        &mut cmd,
+        "git show sparse patterns",
+        None,
+        GIT_READ_TIMEOUT,
+        MAX_SPARSE_PATTERNS_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !out.status.success() {
+        return Err(DaemonError::BadRequest(format!(
+            "missing sparse patterns file '{rel_path}' at {base_ref}"
+        )));
+    }
+    if out.stdout_truncated {
+        return Err(DaemonError::BadRequest(format!(
+            "sparse patterns file '{rel_path}' at {base_ref} exceeds size cap"
+        )));
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| {
+        DaemonError::BadRequest(format!(
+            "sparse patterns file '{rel_path}' is not valid UTF-8"
+        ))
+    })?;
+    if text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || is_invisible_format_char(c)
+    }) {
+        return Err(DaemonError::BadRequest(format!(
+            "sparse patterns file '{rel_path}' contains disallowed control characters"
+        )));
+    }
+    let has_active_pattern = text.lines().any(|line| {
+        let t = line.trim();
+        !t.is_empty() && !t.starts_with('#')
+    });
+    if !has_active_pattern {
+        return Err(DaemonError::BadRequest(format!(
+            "sparse patterns file '{rel_path}' has no active patterns"
+        )));
+    }
+    Ok(text.to_owned())
+}
+
+/// Applies non-cone sparse-checkout patterns to a freshly created `--no-checkout` worktree.
+fn apply_worktree_sparse_checkout(target_path: &Path, patterns: &str) -> Result<(), DaemonError> {
+    let mut init_cmd = hardened_git_command(target_path);
+    init_cmd.args(["sparse-checkout", "init", "--no-cone"]);
+    let init_out = run_command_bounded(
+        &mut init_cmd,
+        "git sparse-checkout init",
+        None,
+        GIT_WRITE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !init_out.status.success() {
+        let stderr = String::from_utf8_lossy(&init_out.stderr).trim().to_owned();
+        return Err(DaemonError::Io(format!(
+            "git sparse-checkout init: {stderr}"
+        )));
+    }
+
+    let mut set_cmd = hardened_git_command(target_path);
+    set_cmd.args(["sparse-checkout", "set", "--no-cone", "--stdin"]);
+    let set_out = run_command_bounded(
+        &mut set_cmd,
+        "git sparse-checkout set",
+        Some(patterns.as_bytes()),
+        GIT_WRITE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !set_out.status.success() {
+        let stderr = String::from_utf8_lossy(&set_out.stderr).trim().to_owned();
+        return Err(DaemonError::Io(format!(
+            "git sparse-checkout set: {stderr}"
+        )));
+    }
+
+    let mut co_cmd = hardened_git_command(target_path);
+    co_cmd.args(["checkout", "-f", "HEAD"]);
+    let co_out = run_command_bounded(
+        &mut co_cmd,
+        "git sparse checkout",
+        None,
+        GIT_WRITE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !co_out.status.success() {
+        let stderr = String::from_utf8_lossy(&co_out.stderr).trim().to_owned();
+        return Err(DaemonError::Io(format!("git sparse checkout: {stderr}")));
+    }
+    Ok(())
+}
+
+/// Initializes locally available submodules declared in `.gitmodules` while honoring `t3.json`
+/// `worktreeSubmodules` and `ignoreRepositories` without network fetches or `protocol.file.allow`.
+fn apply_t3_worktree_submodules(
+    src_root: &Path,
+    target_path: &Path,
+    mode: srx_kernel::T3WorktreeSubmodules,
+    ignore_repositories: &[String],
+) -> Result<(), DaemonError> {
+    apply_t3_worktree_submodules_depth(src_root, target_path, mode, ignore_repositories, 0)
+}
+
+fn resolve_gitlink_commit_oid(
+    target_path: &Path,
+    sub_path: &str,
+) -> Result<Option<String>, DaemonError> {
+    let mut cmd = hardened_git_command(target_path);
+    cmd.args(["ls-tree", "HEAD", "--", sub_path]);
+    let out = run_command_bounded(
+        &mut cmd,
+        "git ls-tree gitlink",
+        None,
+        GIT_READ_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some(first) = stdout.lines().next() else {
+        return Ok(None);
+    };
+    let Some((meta, _path)) = first.split_once('\t') else {
+        return Ok(None);
+    };
+    let mut parts = meta.split_ascii_whitespace();
+    let mode = parts.next();
+    let kind = parts.next();
+    let oid = parts.next();
+    if mode != Some("160000") || kind != Some("commit") {
+        return Ok(None);
+    }
+    let Some(oid) = oid else {
+        return Ok(None);
+    };
+    if (40..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(Some(oid.to_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn apply_t3_worktree_submodules_depth(
+    src_root: &Path,
+    target_path: &Path,
+    mode: srx_kernel::T3WorktreeSubmodules,
+    ignore_repositories: &[String],
+    depth: usize,
+) -> Result<(), DaemonError> {
+    const MAX_SUBMODULE_DEPTH: usize = 4;
+    if mode == srx_kernel::T3WorktreeSubmodules::None || depth >= MAX_SUBMODULE_DEPTH {
+        return Ok(());
+    }
+    if !target_path.join(".gitmodules").is_file() {
+        return Ok(());
+    }
+    let mut cfg_cmd = hardened_git_command(target_path);
+    cfg_cmd.args([
+        "config",
+        "--file",
+        ".gitmodules",
+        "--get-regexp",
+        "^submodule\\..*\\.path$",
+    ]);
+    let cfg_out = run_command_bounded(
+        &mut cfg_cmd,
+        "git config .gitmodules",
+        None,
+        GIT_READ_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
+    if !cfg_out.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&cfg_out.stdout);
+    for line in stdout.lines() {
+        let Some((_, raw_path)) = line.split_once(|c: char| c.is_ascii_whitespace()) else {
+            continue;
+        };
+        let sub_path = raw_path.trim();
+        if sub_path.is_empty()
+            || sub_path.starts_with('-')
+            || sub_path.starts_with('/')
+            || sub_path.contains('\\')
+            || has_control_or_bidi(sub_path)
+            || sub_path.split('/').any(|seg| seg.is_empty() || seg == "..")
+        {
+            continue;
+        }
+        if srx_kernel::is_ignored_repository_path(sub_path, ignore_repositories) {
+            continue;
+        }
+        if has_symlink_component(src_root, sub_path) || has_symlink_component(target_path, sub_path)
+        {
+            continue;
+        }
+        let src_sub = src_root.join(sub_path);
+        if !src_sub.join(".git").exists() {
+            continue;
+        }
+        let Some(oid) = resolve_gitlink_commit_oid(target_path, sub_path)? else {
+            continue;
+        };
+        let dst_sub = target_path.join(sub_path);
+        if let Ok(meta) = std::fs::symlink_metadata(&dst_sub) {
+            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                continue;
+            }
+            if std::fs::remove_dir(&dst_sub).is_err() {
+                // Non-empty directory already present; leave untouched.
+                continue;
+            }
+        }
+        if let Some(parent) = dst_sub.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| DaemonError::Io(format!("create submodule parent {sub_path}: {e}")))?;
+        }
+        let mut wt_cmd = hardened_git_command(&src_sub);
+        wt_cmd
+            .args(["worktree", "add", "--detach", "--"])
+            .arg(&dst_sub)
+            .arg(&oid);
+        let wt_out = run_command_bounded(
+            &mut wt_cmd,
+            "git submodule worktree add",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        )?;
+        if !wt_out.status.success() {
+            let stderr = String::from_utf8_lossy(&wt_out.stderr).trim().to_owned();
+            return Err(DaemonError::Io(format!(
+                "git submodule worktree add ({sub_path}): {stderr}"
+            )));
+        }
+        if mode == srx_kernel::T3WorktreeSubmodules::Recursive {
+            let prefix = format!("{sub_path}/");
+            let nested_ignores: Vec<String> = ignore_repositories
+                .iter()
+                .filter_map(|entry| {
+                    let norm = entry.trim().replace('\\', "/");
+                    let trimmed = norm.trim_start_matches("./").trim_matches('/');
+                    trimmed.strip_prefix(&prefix).map(str::to_owned)
+                })
+                .collect();
+            apply_t3_worktree_submodules_depth(
+                &src_sub,
+                &dst_sub,
+                mode,
+                &nested_ignores,
+                depth + 1,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Copies regular, non-secret, non-symlink files declared in committed `HEAD:.worktreeinclude`.

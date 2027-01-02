@@ -27,6 +27,8 @@ pub const MAX_T3_ARGS: usize = 128;
 pub const MAX_T3_URL_BYTES: usize = 512;
 /// Maximum repositories permitted inside `ignoreRepositories`.
 pub const MAX_T3_IGNORE_REPOS: usize = 64;
+/// Maximum repositories returned by multi-repo workspace discovery.
+pub const MAX_T3_DISCOVERED_REPOS: usize = 128;
 
 /// Default environment mode declared inside `t3.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -763,6 +765,124 @@ pub fn import_t3_json(
     })
 }
 
+fn normalize_rel_repo_path(raw: &str) -> String {
+    let slash = raw.trim().replace('\\', "/");
+    let mut s = slash.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_matches('/').to_owned()
+}
+
+/// Returns `true` when `rel_path` matches an entry in `ignore_repositories` exactly or as a subtree.
+pub fn is_ignored_repository_path(rel_path: &str, ignore_repositories: &[String]) -> bool {
+    let norm = normalize_rel_repo_path(rel_path);
+    if norm.is_empty() {
+        return false;
+    }
+    ignore_repositories.iter().any(|entry| {
+        let ign = normalize_rel_repo_path(entry);
+        !ign.is_empty()
+            && (norm == ign
+                || norm
+                    .strip_prefix(&ign)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
+fn is_discovered_git_repo(dir: &Path) -> bool {
+    use std::io::Read as _;
+    let dot_git = dir.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    if meta.file_type().is_dir() {
+        return true;
+    }
+    if !meta.file_type().is_file() || meta.len() > 4_096 {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(&dot_git) else {
+        return false;
+    };
+    let mut text = String::new();
+    if file.take(4_096).read_to_string(&mut text).is_err() {
+        return false;
+    }
+    let Some(gitdir) = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    let norm = gitdir.replace('\\', "/");
+    let is_worktree = norm.contains("/worktrees/") || norm.starts_with("worktrees/");
+    let is_submodule = norm.contains("/modules/") || norm.starts_with("modules/");
+    is_submodule && !is_worktree
+}
+
+fn collect_sorted_child_dirs(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut children = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        children.push((name.to_owned(), path));
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    children
+}
+
+/// Discovers Git repositories up to two levels beneath `root`, excluding ignored paths,
+/// symlinks, dot-directories, and linked external worktrees.
+pub fn discover_workspace_repositories(root: &Path, ignore_repositories: &[String]) -> Vec<String> {
+    let mut repos = Vec::new();
+    for (child_name, child_path) in collect_sorted_child_dirs(root) {
+        if repos.len() >= MAX_T3_DISCOVERED_REPOS {
+            break;
+        }
+        if is_ignored_repository_path(&child_name, ignore_repositories) {
+            continue;
+        }
+        if is_discovered_git_repo(&child_path) {
+            repos.push(child_name);
+            continue;
+        }
+        for (grand_name, grand_path) in collect_sorted_child_dirs(&child_path) {
+            if repos.len() >= MAX_T3_DISCOVERED_REPOS {
+                break;
+            }
+            let rel = format!("{child_name}/{grand_name}");
+            if is_ignored_repository_path(&rel, ignore_repositories) {
+                continue;
+            }
+            if is_discovered_git_repo(&grand_path) {
+                repos.push(rel);
+            }
+        }
+    }
+    repos.sort();
+    repos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,5 +1246,57 @@ mod tests {
                 .as_ref()
                 .is_some_and(|c| c.requires_shell_review)
         );
+    }
+
+    #[test]
+    fn is_ignored_repository_path_matches_exact_and_subtree_only() {
+        let ignored = vec!["./vendor/big/".to_owned(), "apps\\legacy".to_owned()];
+        assert!(is_ignored_repository_path("vendor/big", &ignored));
+        assert!(is_ignored_repository_path("./vendor/big/nested", &ignored));
+        assert!(is_ignored_repository_path("apps/legacy", &ignored));
+        assert!(is_ignored_repository_path("apps/legacy/pkg", &ignored));
+        assert!(!is_ignored_repository_path("vendor/bigger", &ignored));
+        assert!(!is_ignored_repository_path("vendor", &ignored));
+    }
+
+    #[test]
+    fn discover_workspace_repositories_scans_two_levels_honors_ignore_skips_worktrees_and_symlinks()
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("srx-t3-discover-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(root.join("api/.git"));
+        let _ = std::fs::create_dir_all(root.join("packages/web/.git"));
+        let _ = std::fs::create_dir_all(root.join("packages/ignored/.git"));
+        let _ = std::fs::create_dir_all(root.join("vendor/big/.git"));
+        let _ = std::fs::create_dir_all(root.join("vendor/bigger/.git"));
+        let _ = std::fs::create_dir_all(root.join(".hidden/.git"));
+        let _ = std::fs::create_dir_all(root.join("submod"));
+        let _ = std::fs::write(root.join("submod/.git"), "gitdir: ../.git/modules/submod\n");
+        let _ = std::fs::create_dir_all(root.join("linked-wt"));
+        let _ = std::fs::write(
+            root.join("linked-wt/.git"),
+            "gitdir: /other/.git/worktrees/linked-wt\n",
+        );
+        let _ = std::fs::create_dir_all(root.join("deep/a/b/.git"));
+
+        #[cfg(unix)]
+        {
+            let outside = root.join(".hidden");
+            let _ = std::os::unix::fs::symlink(&outside, root.join("sym-repo"));
+        }
+
+        let ignored = vec!["vendor/big".to_owned(), "packages/ignored".to_owned()];
+        let discovered = discover_workspace_repositories(&root, &ignored);
+        assert_eq!(
+            discovered,
+            vec!["api", "packages/web", "submod", "vendor/bigger"]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
