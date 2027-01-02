@@ -713,3 +713,245 @@ fn invoke_proxy_oauth_refresh_maps_exits_passes_stdin_and_scrubs_env() -> TestRe
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn loopback_http_sse_is_disabled_by_default_and_fails_closed_when_enabled() -> TestResult {
+    use srx_mcp::{InboundSseConfig, MAX_SSE_EVENT_BYTES, MAX_SSE_QUEUE_PER_SESSION};
+    use std::time::Duration;
+
+    let token = "sse_operator_token_0123456789_abcdefgh";
+
+    // 1. Default server without with_sse_config rejects GET /mcp with 405.
+    let disabled = LoopbackHttpServer::bind("127.0.0.1:0".parse()?, token)?;
+    let disabled_addr = disabled.local_addr();
+    let disabled_port = disabled_addr.port();
+    let disabled_arc = Arc::new(disabled);
+    let disabled_srv = Arc::clone(&disabled_arc);
+    let disabled_thread = std::thread::spawn(move || disabled_srv.serve_requests(1, |_| None));
+    let resp_405 = send_http(
+        disabled_addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{disabled_port}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        ),
+    )?;
+    assert!(resp_405.starts_with("HTTP/1.1 405 "), "{resp_405}");
+    disabled_thread.join().map_err(|_| "server panicked")??;
+
+    // 2. SSE-enabled server with fail-closed default McpReverseRpcPolicy.
+    let strict_srv = Arc::new(
+        LoopbackHttpServer::bind("127.0.0.1:0".parse()?, token)?.with_sse_config(
+            InboundSseConfig {
+                reverse_rpc_policy: McpReverseRpcPolicy::default(),
+                max_connections: 1,
+                max_events_per_stream: 4,
+                idle_timeout: Duration::from_millis(200),
+            },
+        )?,
+    );
+    let addr = strict_srv.local_addr();
+    let port = addr.port();
+    let srv_task = Arc::clone(&strict_srv);
+    let handle = std::thread::spawn(move || {
+        srv_task.serve_requests(6, |_msg| {
+            Some(br#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}"#.to_vec())
+        })
+    });
+
+    // Host spoof -> 403.
+    let spoof = send_http(
+        addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: evil.example:{port}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        ),
+    )?;
+    assert!(spoof.starts_with("HTTP/1.1 403 "));
+
+    // Missing auth -> 401.
+    let unauth = send_http(
+        addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\n\r\n"
+        ),
+    )?;
+    assert!(unauth.starts_with("HTTP/1.1 401 "));
+
+    // Wrong Accept -> 406.
+    let bad_accept = send_http(
+        addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n\r\n"
+        ),
+    )?;
+    assert!(bad_accept.starts_with("HTTP/1.1 406 "));
+
+    // Missing session -> 400.
+    let no_sess = send_http(
+        addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        ),
+    )?;
+    assert!(no_sess.starts_with("HTTP/1.1 400 "));
+
+    // Unknown session -> 404.
+    let unknown_sess = send_http(
+        addr,
+        &format!(
+            "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nMcp-Session-Id: deadbeef\r\n\r\n"
+        ),
+    )?;
+    assert!(unknown_sess.starts_with("HTTP/1.1 404 "));
+
+    // Initialize a valid session and verify fail-closed enqueue rejections.
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let init = send_http(
+        addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )?;
+    assert!(init.starts_with("HTTP/1.1 200 "));
+    let session_id = header_value(&init, "mcp-session-id")
+        .ok_or("missing session id")?
+        .to_owned();
+
+    for denied_frame in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"elicitation/create","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"roots/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"resources/subscribe","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"host/exec","params":{}}"#,
+    ] {
+        assert!(
+            strict_srv
+                .enqueue_sse_reverse_rpc(&session_id, denied_frame.as_bytes())
+                .is_err(),
+            "expected deny for {denied_frame}"
+        );
+    }
+    let oversized = vec![b'a'; MAX_SSE_EVENT_BYTES + 1];
+    assert!(
+        strict_srv
+            .enqueue_sse_reverse_rpc(&session_id, &oversized)
+            .is_err()
+    );
+    handle.join().map_err(|_| "strict server panicked")??;
+
+    // 3. Permitted policy streams bounded SSE, enforces max_connections=1 (503), and closes on DELETE.
+    let open_srv = Arc::new(
+        LoopbackHttpServer::bind("127.0.0.1:0".parse()?, token)?.with_sse_config(
+            InboundSseConfig {
+                reverse_rpc_policy: McpReverseRpcPolicy {
+                    allow_sampling: true,
+                    human_approved: true,
+                    ..McpReverseRpcPolicy::default()
+                },
+                max_connections: 1,
+                max_events_per_stream: 4,
+                idle_timeout: Duration::from_millis(500),
+            },
+        )?,
+    );
+    let open_addr = open_srv.local_addr();
+    let open_port = open_addr.port();
+    let open_task = Arc::clone(&open_srv);
+    let open_handle = std::thread::spawn(move || {
+        open_task.serve_requests(5, |_msg| {
+            Some(br#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}"#.to_vec())
+        })
+    });
+
+    let init2 = send_http(
+        open_addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{open_port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )?;
+    let sid2 = header_value(&init2, "mcp-session-id")
+        .ok_or("missing sid2")?
+        .to_owned();
+
+    // Queue overflow beyond MAX_SSE_QUEUE_PER_SESSION fails closed.
+    let sample_frame =
+        br#"{"jsonrpc":"2.0","id":10,"method":"sampling/createMessage","params":{"ok":true}}"#;
+    for i in 0..MAX_SSE_QUEUE_PER_SESSION {
+        let id = open_srv.enqueue_sse_reverse_rpc(&sid2, sample_frame)?;
+        assert_eq!(id, (i + 1) as u64);
+    }
+    assert!(
+        open_srv
+            .enqueue_sse_reverse_rpc(&sid2, sample_frame)
+            .is_err()
+    );
+
+    // Reset queue by using a fresh session for live stream + 503 overflow + DELETE close.
+    open_srv.close_sse_session(&sid2);
+    let init3 = send_http(
+        open_addr,
+        &format!(
+            "POST {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{open_port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )?;
+    let sid3 = header_value(&init3, "mcp-session-id")
+        .ok_or("missing sid3")?
+        .to_owned();
+    let event_id = open_srv.enqueue_sse_reverse_rpc(&sid3, sample_frame)?;
+    let sse_req = format!(
+        "GET {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{open_port}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {sid3}\r\n\r\n"
+    );
+    let mut s1 = TcpStream::connect(open_addr)?;
+    s1.write_all(sse_req.as_bytes())?;
+    let mut head_buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head_buf.ends_with(b"\r\n\r\n") {
+        if s1.read(&mut byte)? == 0 {
+            break;
+        }
+        head_buf.push(byte[0]);
+    }
+    let first_chunk = String::from_utf8_lossy(&head_buf).into_owned();
+    assert!(first_chunk.starts_with("HTTP/1.1 200 "), "{first_chunk}");
+    assert!(
+        first_chunk
+            .to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
+        "{first_chunk}"
+    );
+    let mut evt_buf = Vec::new();
+    while !evt_buf.ends_with(b"\n\n") {
+        if s1.read(&mut byte)? == 0 {
+            break;
+        }
+        evt_buf.push(byte[0]);
+    }
+    let event_text = String::from_utf8_lossy(&evt_buf).into_owned();
+    assert!(
+        event_text.contains(&format!("id: {event_id}\n")),
+        "{event_text}"
+    );
+    assert!(event_text.contains("event: message\n"), "{event_text}");
+    assert!(
+        event_text.contains("sampling/createMessage"),
+        "{event_text}"
+    );
+
+    // Concurrent second SSE stream hits max_connections=1 -> 503.
+    let overflow = send_http(open_addr, &sse_req)?;
+    assert!(overflow.starts_with("HTTP/1.1 503 "), "{overflow}");
+
+    // DELETE closes session and terminates the waiting SSE stream cleanly.
+    let del = send_http(
+        open_addr,
+        &format!(
+            "DELETE {MCP_HTTP_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{open_port}\r\nAuthorization: Bearer {token}\r\nMcp-Session-Id: {sid3}\r\n\r\n"
+        ),
+    )?;
+    assert!(del.starts_with("HTTP/1.1 200 "), "{del}");
+    let mut tail = Vec::new();
+    s1.read_to_end(&mut tail)?;
+    open_handle.join().map_err(|_| "open server panicked")??;
+    Ok(())
+}

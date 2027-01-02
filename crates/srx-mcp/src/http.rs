@@ -1,7 +1,8 @@
 //! Loopback-only, authenticated `StreamableHTTP` listener for inbound MCP.
 //!
-//! The listener answers each `POST` with one `application/json` body and offers no SSE
-//! stream. `Host` and `Origin` checks run first and stop DNS rebinding from a browser.
+//! The listener answers each `POST` with one `application/json` body and offers an opt-in
+//! bounded SSE stream on `GET /mcp` for policy-gated reverse-RPCs. `Host` and `Origin`
+//! checks run first and stop DNS rebinding from a browser.
 
 use crate::policy::McpError;
 use crate::wire::{
@@ -13,8 +14,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Request path of the MCP endpoint.
@@ -25,6 +26,14 @@ pub const OAUTH_PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-re
 pub const MCP_CAP_TOKEN_DOMAIN: &[u8] = b"srx.mcp.cap.v1\0";
 /// Maximum concurrent unauthenticated metadata discovery connections (`ADR-0046`).
 pub const MAX_METADATA_CONNECTIONS: usize = 4;
+/// Maximum concurrent bounded SSE reverse-RPC streams on `GET /mcp` (`ADR-0046`).
+pub const MAX_SSE_CONNECTIONS: usize = 4;
+/// Maximum queued SSE reverse-RPC events retained per session.
+pub const MAX_SSE_QUEUE_PER_SESSION: usize = 32;
+/// Maximum byte length of one compact JSON-RPC payload emitted over SSE.
+pub const MAX_SSE_EVENT_BYTES: usize = 64 * 1024;
+/// Default idle timeout for a bounded SSE reverse-RPC stream.
+pub const DEFAULT_SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const MIN_TOKEN_BYTES: usize = 32;
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -123,6 +132,7 @@ impl Reply {
             403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
+            406 => "Not Acceptable",
             408 => "Request Timeout",
             411 => "Length Required",
             413 => "Content Too Large",
@@ -658,13 +668,73 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Bound loopback listener that serves one JSON-RPC message per `POST`.
+/// Opt-in bounded SSE reverse-RPC configuration for [`LoopbackHttpServer`] (`ADR-0046`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InboundSseConfig {
+    pub reverse_rpc_policy: crate::wire::McpReverseRpcPolicy,
+    pub max_connections: usize,
+    pub max_events_per_stream: usize,
+    pub idle_timeout: Duration,
+}
+
+impl Default for InboundSseConfig {
+    fn default() -> Self {
+        Self {
+            reverse_rpc_policy: crate::wire::McpReverseRpcPolicy::default(),
+            max_connections: MAX_SSE_CONNECTIONS,
+            max_events_per_stream: 64,
+            idle_timeout: DEFAULT_SSE_IDLE_TIMEOUT,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SseSessionQueue {
+    events: VecDeque<(u64, Vec<u8>)>,
+    closed: bool,
+}
+
+struct SseHub {
+    next_event_id: u64,
+    sessions: BTreeMap<String, SseSessionQueue>,
+}
+
+struct InboundSseState {
+    policy: crate::wire::McpReverseRpcPolicy,
+    max_connections: usize,
+    max_events_per_stream: usize,
+    idle_timeout: Duration,
+    active_conns: AtomicUsize,
+    hub: Mutex<SseHub>,
+    notify: Condvar,
+}
+
+struct SseConnGuard<'a>(&'a AtomicUsize);
+
+impl Drop for SseConnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn accept_header_allows_sse(raw: &str) -> bool {
+    raw.split(',').any(|entry| {
+        entry
+            .split(';')
+            .next()
+            .map(str::trim)
+            .is_some_and(|media| media.eq_ignore_ascii_case("text/event-stream"))
+    })
+}
+
+/// Bound loopback listener that serves one JSON-RPC message per `POST` and optional SSE on `GET`.
 pub struct LoopbackHttpServer {
     listener: TcpListener,
     addr: SocketAddr,
     token_sha256: [u8; 32],
     sessions: Mutex<VecDeque<String>>,
     oauth: Option<InboundOAuthState>,
+    sse: Option<InboundSseState>,
 }
 
 impl LoopbackHttpServer {
@@ -696,7 +766,162 @@ impl LoopbackHttpServer {
             token_sha256: Sha256::digest(bearer_token.as_bytes()).into(),
             sessions: Mutex::new(VecDeque::new()),
             oauth: None,
+            sse: None,
         })
+    }
+
+    /// Enables opt-in bounded server-initiated SSE reverse-RPC streams on `GET /mcp`.
+    pub fn with_sse_config(mut self, cfg: InboundSseConfig) -> Result<Self, McpError> {
+        if cfg.max_connections == 0 || cfg.max_connections > MAX_SSE_CONNECTIONS {
+            return Err(McpError::PolicyDenied {
+                reason: format!("SSE max_connections must be in 1..={MAX_SSE_CONNECTIONS}"),
+            });
+        }
+        if cfg.max_events_per_stream == 0 || cfg.max_events_per_stream > 1024 {
+            return Err(McpError::PolicyDenied {
+                reason: "SSE max_events_per_stream must be in 1..=1024".to_owned(),
+            });
+        }
+        if cfg.idle_timeout < Duration::from_millis(1)
+            || cfg.idle_timeout > Duration::from_secs(300)
+        {
+            return Err(McpError::PolicyDenied {
+                reason: "SSE idle_timeout must be in 1ms..=300s".to_owned(),
+            });
+        }
+        self.sse = Some(InboundSseState {
+            policy: cfg.reverse_rpc_policy,
+            max_connections: cfg.max_connections,
+            max_events_per_stream: cfg.max_events_per_stream,
+            idle_timeout: cfg.idle_timeout,
+            active_conns: AtomicUsize::new(0),
+            hub: Mutex::new(SseHub {
+                next_event_id: 0,
+                sessions: BTreeMap::new(),
+            }),
+            notify: Condvar::new(),
+        });
+        Ok(self)
+    }
+
+    /// Validates, policy-gates, and queues one JSON-RPC reverse-RPC frame for `session_id`.
+    pub fn enqueue_sse_reverse_rpc(
+        &self,
+        session_id: &str,
+        jsonrpc_frame: &[u8],
+    ) -> Result<u64, McpError> {
+        let Some(ref sse) = self.sse else {
+            return Err(McpError::PolicyDenied {
+                reason: "SSE reverse-RPC transport is not enabled".to_owned(),
+            });
+        };
+        if !self.has_session(session_id) {
+            return Err(McpError::PolicyDenied {
+                reason: "unknown MCP session for SSE reverse-RPC".to_owned(),
+            });
+        }
+        if jsonrpc_frame.len() > MAX_SSE_EVENT_BYTES {
+            return Err(McpError::FrameInvalid {
+                reason: format!("SSE event exceeds {MAX_SSE_EVENT_BYTES} bytes"),
+            });
+        }
+        precheck_json_depth(jsonrpc_frame, MAX_JSON_NESTING_DEPTH).map_err(|e| {
+            McpError::FrameInvalid {
+                reason: format!("SSE event nesting depth rejected: {e}"),
+            }
+        })?;
+        let parsed: Value =
+            serde_json::from_slice(jsonrpc_frame).map_err(|e| McpError::FrameInvalid {
+                reason: format!("SSE event is not valid JSON: {e}"),
+            })?;
+        let Some(obj) = parsed.as_object() else {
+            return Err(McpError::FrameInvalid {
+                reason: "SSE event must be a JSON object".to_owned(),
+            });
+        };
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(McpError::FrameInvalid {
+                reason: "SSE event must declare jsonrpc version '2.0'".to_owned(),
+            });
+        }
+        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+            return Err(McpError::FrameInvalid {
+                reason: "SSE event missing string method".to_owned(),
+            });
+        };
+        if method.is_empty()
+            || method.len() > 128
+            || method.chars().any(srx_proto::is_invisible_or_control)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: "SSE event has invalid method".to_owned(),
+            });
+        }
+        match method {
+            "resources/subscribe" | "notifications/resources/updated" => {
+                srx_kernel::mcp_wire::evaluate_resource_subscription(sse.policy).map_err(
+                    |reason| McpError::PolicyDenied {
+                        reason: reason.to_owned(),
+                    },
+                )?;
+            }
+            other => {
+                let Some(rev) = crate::wire::McpServerReverseMethod::from_method_name(other) else {
+                    return Err(McpError::PolicyDenied {
+                        reason: "SSE reverse-RPC method is not permitted".to_owned(),
+                    });
+                };
+                crate::wire::evaluate_server_reverse_rpc(rev, sse.policy).map_err(|reason| {
+                    McpError::PolicyDenied {
+                        reason: reason.to_owned(),
+                    }
+                })?;
+            }
+        }
+        let compact = serde_json::to_vec(&parsed).map_err(|e| McpError::FrameInvalid {
+            reason: format!("SSE event encoding failed: {e}"),
+        })?;
+        if compact.len() > MAX_SSE_EVENT_BYTES || compact.iter().any(|b| matches!(b, b'\r' | b'\n'))
+        {
+            return Err(McpError::FrameInvalid {
+                reason: "SSE event exceeds byte limit or contains line breaks".to_owned(),
+            });
+        }
+        let mut hub = sse.hub.lock().map_err(|_| McpError::TransportFailed {
+            detail: "SSE hub lock poisoned".to_owned(),
+        })?;
+        let queue = hub.sessions.entry(session_id.to_owned()).or_default();
+        if queue.closed {
+            return Err(McpError::PolicyDenied {
+                reason: "SSE session is closed".to_owned(),
+            });
+        }
+        if queue.events.len() >= MAX_SSE_QUEUE_PER_SESSION {
+            return Err(McpError::PolicyDenied {
+                reason: format!("SSE queue exceeds {MAX_SSE_QUEUE_PER_SESSION} events"),
+            });
+        }
+        hub.next_event_id = hub.next_event_id.saturating_add(1);
+        let id = hub.next_event_id;
+        if let Some(queue) = hub.sessions.get_mut(session_id) {
+            queue.events.push_back((id, compact));
+        }
+        sse.notify.notify_all();
+        Ok(id)
+    }
+
+    /// Marks an SSE session closed and wakes any active stream reading from it.
+    pub fn close_sse_session(&self, session_id: &str) {
+        let Some(ref sse) = self.sse else {
+            return;
+        };
+        if let Ok(mut hub) = sse.hub.lock() {
+            if let Some(queue) = hub.sessions.get_mut(session_id) {
+                queue.closed = true;
+                queue.events.clear();
+            }
+            sse.notify.notify_all();
+        }
     }
 
     /// Enables RFC 9728 Protected Resource Metadata discovery, RFC 8707 audience checks, and
@@ -877,7 +1102,9 @@ impl LoopbackHttpServer {
             return;
         }
         let deadline = Instant::now() + REQUEST_DEADLINE;
-        let reply = self.respond(&mut stream, deadline, handler);
+        let Some(reply) = self.handle_connection(&mut stream, deadline, handler) else {
+            return;
+        };
         // A write failure means the client left. There is nothing to report to it.
         if stream.write_all(&reply.encode()).is_err() {
             return;
@@ -895,7 +1122,12 @@ impl LoopbackHttpServer {
         }
     }
 
-    fn respond<H>(&self, stream: &mut TcpStream, deadline: Instant, handler: &H) -> Reply
+    fn handle_connection<H>(
+        &self,
+        stream: &mut TcpStream,
+        deadline: Instant,
+        handler: &H,
+    ) -> Option<Reply>
     where
         H: Fn(&[u8]) -> Option<Vec<u8>>,
     {
@@ -907,20 +1139,20 @@ impl LoopbackHttpServer {
                 break end;
             }
             if buf.len() > MAX_HEAD_BYTES {
-                return Reply::status(431);
+                return Some(Reply::status(431));
             }
             if let Err(status) = read_more(stream, &mut buf, head_deadline) {
-                return Reply::status(status);
+                return Some(Reply::status(status));
             }
         };
         if head_end > MAX_HEAD_BYTES {
-            return Reply::status(431);
+            return Some(Reply::status(431));
         }
         let Some(head) = parse_head(&buf[..head_end]) else {
-            return Reply::status(400);
+            return Some(Reply::status(400));
         };
         if let Err(reply) = self.check_origin(&head) {
-            return reply;
+            return Some(reply);
         }
         if head.method == "GET"
             && head.target == OAUTH_PROTECTED_RESOURCE_PATH
@@ -930,27 +1162,35 @@ impl LoopbackHttpServer {
                 >= MAX_METADATA_CONNECTIONS
             {
                 oauth.active_metadata_conns.fetch_sub(1, Ordering::SeqCst);
-                return Reply::status(503);
+                return Some(Reply::status(503));
             }
             let reply = Reply::json(200, oauth.metadata_json.clone());
             oauth.active_metadata_conns.fetch_sub(1, Ordering::SeqCst);
-            return reply;
+            return Some(reply);
         }
         let allowed_tools = match self.check_auth(&head) {
             Ok(tools) => tools,
-            Err(reply) => return reply,
+            Err(reply) => return Some(reply),
         };
         if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err() {
-            return Reply::status(500);
+            return Some(Reply::status(500));
         }
         if head.target != MCP_HTTP_PATH {
-            return Reply::status(404);
+            return Some(Reply::status(404));
         }
         let session = head.headers.get("mcp-session-id").map(String::as_str);
         match head.method.as_str() {
             "POST" => {}
-            "DELETE" => return self.end_session(session),
-            _ => return Reply::status(405).with_header("Allow", "POST, DELETE"),
+            "DELETE" => return Some(self.end_session(session)),
+            "GET" => return self.serve_sse_stream(stream, &head, session),
+            _ => {
+                let allow = if self.sse.is_some() {
+                    "GET, POST, DELETE"
+                } else {
+                    "POST, DELETE"
+                };
+                return Some(Reply::status(405).with_header("Allow", allow));
+            }
         }
         let media_type = head
             .headers
@@ -958,34 +1198,139 @@ impl LoopbackHttpServer {
             .and_then(|v| v.split(';').next())
             .map(str::trim);
         if !media_type.is_some_and(|m| m.eq_ignore_ascii_case("application/json")) {
-            return Reply::status(415);
+            return Some(Reply::status(415));
         }
         let Some(length) = head.headers.get("content-length") else {
-            return Reply::status(411);
+            return Some(Reply::status(411));
         };
         if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-            return Reply::status(400);
+            return Some(Reply::status(400));
         }
         let Some(length) = length
             .parse::<usize>()
             .ok()
             .filter(|n| *n <= MAX_JSONRPC_FRAME_BYTES)
         else {
-            return Reply::status(413);
+            return Some(Reply::status(413));
         };
         let mut body = buf.split_off(head_end + 4);
         while body.len() < length {
             if let Err(status) = read_more(stream, &mut body, deadline) {
-                return Reply::status(status);
+                return Some(Reply::status(status));
             }
         }
         body.truncate(length);
         if let Some(version) = head.headers.get("mcp-protocol-version")
             && negotiate_mcp_protocol_version(version).is_err()
         {
-            return Reply::status(400);
+            return Some(Reply::status(400));
         }
-        self.dispatch(&body, session, allowed_tools.as_ref(), handler)
+        Some(self.dispatch(&body, session, allowed_tools.as_ref(), handler))
+    }
+
+    fn serve_sse_stream(
+        &self,
+        stream: &mut TcpStream,
+        head: &RequestHead,
+        session: Option<&str>,
+    ) -> Option<Reply> {
+        let Some(ref sse) = self.sse else {
+            return Some(Reply::status(405).with_header("Allow", "POST, DELETE"));
+        };
+        let accepts_sse = head
+            .headers
+            .get("accept")
+            .is_some_and(|v| accept_header_allows_sse(v));
+        if !accepts_sse {
+            return Some(Reply::status(406));
+        }
+        if let Some(version) = head.headers.get("mcp-protocol-version")
+            && negotiate_mcp_protocol_version(version).is_err()
+        {
+            return Some(Reply::status(400));
+        }
+        let Some(session_id) = session else {
+            return Some(Reply::status(400));
+        };
+        if !self.has_session(session_id) {
+            return Some(Reply::status(404));
+        }
+        if sse.active_conns.fetch_add(1, Ordering::SeqCst) >= sse.max_connections {
+            sse.active_conns.fetch_sub(1, Ordering::SeqCst);
+            return Some(Reply::status(503));
+        }
+        let _guard = SseConnGuard(&sse.active_conns);
+
+        if let Ok(mut hub) = sse.hub.lock() {
+            hub.sessions.entry(session_id.to_owned()).or_default();
+        } else {
+            return Some(Reply::status(500));
+        }
+
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n";
+        if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
+            return None;
+        }
+
+        let mut events_sent = 0usize;
+        let mut last_activity = Instant::now();
+        while events_sent < sse.max_events_per_stream {
+            let next_event = {
+                let Ok(mut hub) = sse.hub.lock() else {
+                    break;
+                };
+                loop {
+                    if let Some(queue) = hub.sessions.get_mut(session_id) {
+                        if let Some(item) = queue.events.pop_front() {
+                            break Some(item);
+                        }
+                        if queue.closed {
+                            hub.sessions.remove(session_id);
+                            break None;
+                        }
+                    } else {
+                        break None;
+                    }
+                    let Some(remaining) =
+                        (last_activity + sse.idle_timeout).checked_duration_since(Instant::now())
+                    else {
+                        break None;
+                    };
+                    if remaining.is_zero() {
+                        break None;
+                    }
+                    let Ok((next_hub, wait_res)) = sse.notify.wait_timeout(hub, remaining) else {
+                        return None;
+                    };
+                    hub = next_hub;
+                    if wait_res.timed_out() {
+                        if let Some(queue) = hub.sessions.get_mut(session_id)
+                            && let Some(item) = queue.events.pop_front()
+                        {
+                            break Some(item);
+                        }
+                        break None;
+                    }
+                }
+            };
+            let Some((event_id, payload)) = next_event else {
+                break;
+            };
+            let Ok(text) = std::str::from_utf8(&payload) else {
+                break;
+            };
+            let frame = format!("id: {event_id}\nevent: message\ndata: {text}\n\n");
+            if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                break;
+            }
+            events_sent = events_sent.saturating_add(1);
+            last_activity = Instant::now();
+            if !self.has_session(session_id) {
+                break;
+            }
+        }
+        let _ = stream.shutdown(Shutdown::Write);
+        None
     }
 
     fn check_origin(&self, head: &RequestHead) -> Result<(), Reply> {
@@ -1186,16 +1531,24 @@ impl LoopbackHttpServer {
 
     fn start_session(&self) -> Result<String, McpError> {
         let id = random_hex::<16>()?;
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| McpError::TransportFailed {
-                detail: "session table lock poisoned".to_owned(),
-            })?;
-        if sessions.len() >= MAX_SESSIONS {
-            sessions.pop_front();
+        let evicted = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| McpError::TransportFailed {
+                    detail: "session table lock poisoned".to_owned(),
+                })?;
+            let evicted = if sessions.len() >= MAX_SESSIONS {
+                sessions.pop_front()
+            } else {
+                None
+            };
+            sessions.push_back(id.clone());
+            evicted
+        };
+        if let Some(old_id) = evicted {
+            self.close_sse_session(&old_id);
         }
-        sessions.push_back(id.clone());
         Ok(id)
     }
 
@@ -1213,11 +1566,17 @@ impl LoopbackHttpServer {
         let Some(id) = session else {
             return Reply::status(400);
         };
-        let Ok(mut sessions) = self.sessions.lock() else {
-            return Reply::status(500);
+        let removed = {
+            let Ok(mut sessions) = self.sessions.lock() else {
+                return Reply::status(500);
+            };
+            let before = sessions.len();
+            sessions.retain(|s| !ct_eq_bytes(s.as_bytes(), id.as_bytes()));
+            sessions.len() < before
         };
-        let before = sessions.len();
-        sessions.retain(|s| !ct_eq_bytes(s.as_bytes(), id.as_bytes()));
-        Reply::status(if sessions.len() < before { 200 } else { 404 })
+        if removed {
+            self.close_sse_session(id);
+        }
+        Reply::status(if removed { 200 } else { 404 })
     }
 }

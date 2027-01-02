@@ -576,6 +576,9 @@ All four implementation phases landed on `main` inside the frozen `44`-crate Tra
   * Added deterministic `O_NOFOLLOW` BLAKE3 Merkle checks to `srx cli-catalog install --from-dir`.
   * Enforced the `2-of-3` Release Root CVE advisory gate in `srx-agent` and strict Ed25519 trigger rule verification in `srx-bots`.
   * Sent RFC 8707 `resource` indicators on OAuth refresh, zeroized HMAC stack buffers in `srx-proxy`, and enforced exact RFC 9728 resource paths.
+* **Optional v0.3.0 follow-up:**
+  * Added `srx-proxy --oauth-jwks-sync` for bounded, public-only IdP JWKS snapshots outside `AirgapLocal`.
+  * Added opt-in bounded SSE reverse-RPC streams on `LoopbackHttpServer` (`GET /mcp`) with zero TLS crates in `srx-mcp`.
 
 Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size audit.
 
@@ -592,10 +595,8 @@ Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size au
 
 ## Future Improvements
 
-* **Optional IdP JWKS Sync (`v0.3.0+`):** Add background `srx-proxy --oauth-jwks-sync` snapshot updates for external IdPs outside `AirgapLocal`.
 * **Named IANA Timezone Support (`v0.2.x`):** Audit OS zoneinfo loading inside `srxd` plus an opt-in Windows `tzdb` pack with explicit DST gap/overlap policy.
 * **Remaining `27` Declarative CLI Catalog Entries:** Expand `managed-cli-catalog.toml` from `4` `AcpCliKind` entries to `31` signed `Interop` entries.
-* **Loopback SSE Reverse-RPC Transport:** Add bounded server-initiated SSE streams on `LoopbackHttpServer` once external clients require HTTP reverse-RPCs.
 
 ---
 

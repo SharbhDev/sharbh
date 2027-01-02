@@ -56,9 +56,10 @@ pub use db::{
     MAX_SQL_BYTES, ReadOnlyDbGuard,
 };
 pub use http::{
-    InboundOAuthConfig, InboundOAuthTokenSpec, LoopbackHttpServer, MAX_METADATA_CONNECTIONS,
-    MCP_CAP_TOKEN_DOMAIN, MCP_HTTP_PATH, OAUTH_PROTECTED_RESOURCE_PATH, VerifiedMcpCapToken,
-    generate_bearer_token, verify_offline_mcp_cap_token,
+    DEFAULT_SSE_IDLE_TIMEOUT, InboundOAuthConfig, InboundOAuthTokenSpec, InboundSseConfig,
+    LoopbackHttpServer, MAX_METADATA_CONNECTIONS, MAX_SSE_CONNECTIONS, MAX_SSE_EVENT_BYTES,
+    MAX_SSE_QUEUE_PER_SESSION, MCP_CAP_TOKEN_DOMAIN, MCP_HTTP_PATH, OAUTH_PROTECTED_RESOURCE_PATH,
+    VerifiedMcpCapToken, generate_bearer_token, verify_offline_mcp_cap_token,
 };
 pub use inbound::InboundMcpServer;
 pub use manager::{
