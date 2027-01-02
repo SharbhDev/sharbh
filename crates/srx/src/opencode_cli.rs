@@ -175,6 +175,44 @@ impl SessionsAction {
         }
         self
     }
+
+    /// Returns the state directory this action uses, after defaults are applied.
+    pub fn resolved_state_dir(&self) -> PathBuf {
+        let sd = match self {
+            Self::List { state_dir, .. }
+            | Self::Show { state_dir, .. }
+            | Self::Delete { state_dir, .. }
+            | Self::Move { state_dir, .. }
+            | Self::Export { state_dir, .. }
+            | Self::Import { state_dir, .. }
+            | Self::Revert { state_dir, .. }
+            | Self::Compact { state_dir, .. }
+            | Self::Fork { state_dir, .. }
+            | Self::Interrupt { state_dir, .. }
+            | Self::CancelInbox { state_dir, .. }
+            | Self::Rename { state_dir, .. }
+            | Self::Unarchive { state_dir, .. }
+            | Self::Mode { state_dir, .. } => state_dir.clone(),
+        };
+        default_state_dir(sd)
+    }
+}
+
+/// Starts `srxd` only when its state directory already exists, so a command that
+/// may run without a daemon never creates a new state folder on a machine that has
+/// none. Uses the same start path as `srx -p`.
+pub fn ensure_daemon_if_state_exists(
+    state_dir: &Path,
+    safe_mode: bool,
+    egress: Option<&str>,
+) -> Result<(), String> {
+    if !state_dir.exists() {
+        return Ok(());
+    }
+    let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::client::ensure_daemon_running_with_egress(state_dir, &workspace_root, safe_mode, egress)
+        .map_err(|err| format!("failed to connect to srxd: {err}"))?;
+    Ok(())
 }
 
 /// Subcommands for `srx auth` (OS-keychain references only; zero plaintext secrets in SQLite).
@@ -6471,6 +6509,23 @@ mod headless_resume_tests {
         assert_eq!(
             super::select_continue_session(&list, None).map(|s| s.session_id.as_str()),
             Some("sess-a")
+        );
+    }
+}
+
+#[cfg(test)]
+mod chat_daemon_tests {
+    use super::ensure_daemon_if_state_exists;
+
+    #[test]
+    fn does_not_start_or_create_a_missing_state_dir() {
+        let base = std::env::temp_dir().join(format!("srx-2153-{}", std::process::id()));
+        let missing = base.join("no-such-state-dir");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(ensure_daemon_if_state_exists(&missing, false, None).is_ok());
+        assert!(
+            !missing.exists(),
+            "must not create the state directory when it is absent"
         );
     }
 }

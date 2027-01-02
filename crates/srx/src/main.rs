@@ -3439,6 +3439,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     let _ = init::resolve_first_run_mode(cli.cloud, cli.offline, true, &sd)?;
                 }
                 let _ = init::harvest_and_isolate_provider_keys(&sd);
+                // Start srxd the same way `srx -p` does, so `srx chat` works as a
+                // first command. `srx chat` sends a prompt, so it may create the
+                // state directory on first use, exactly like `srx -p`.
+                let chat_egress = if cli.offline {
+                    Some("airgap")
+                } else if cli.cloud {
+                    Some("internet")
+                } else {
+                    None
+                };
+                let chat_workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                client::ensure_daemon_running_with_egress(
+                    &sd,
+                    &chat_workspace,
+                    cli.safe_mode,
+                    chat_egress,
+                )
+                .map_err(|err| format!("failed to connect to srxd: {err}"))?;
                 let text = prompt.join(" ");
                 let use_json = json || cli.output_format.eq_ignore_ascii_case("json");
                 // Resolve the agent mode from `--agent` and the global `--mode`,
@@ -3478,7 +3496,27 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Sessions { action } => {
-                opencode_cli::run_sessions(action.with_default_state_dir(cli.state_dir))?;
+                let action = action.with_default_state_dir(cli.state_dir.clone());
+                // `srx sessions` reads (list, show, export) and also writes (delete,
+                // move, rename, import). Start srxd the same way `srx -p` does, but
+                // only when the state directory already exists, so it never creates a
+                // new state folder. `srx sessions interrupt` keeps the old error when
+                // no daemon runs, since interrupting nothing is pointless.
+                if !matches!(action, opencode_cli::SessionsAction::Interrupt { .. }) {
+                    let sessions_egress = if cli.offline {
+                        Some("airgap")
+                    } else if cli.cloud {
+                        Some("internet")
+                    } else {
+                        None
+                    };
+                    opencode_cli::ensure_daemon_if_state_exists(
+                        &action.resolved_state_dir(),
+                        cli.safe_mode,
+                        sessions_egress,
+                    )?;
+                }
+                opencode_cli::run_sessions(action)?;
                 Ok(ExitCode::SUCCESS)
             }
             AgentCommands::Stats { state_dir, json } => {
