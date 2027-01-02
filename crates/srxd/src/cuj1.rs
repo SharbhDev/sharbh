@@ -2467,15 +2467,16 @@ pub fn recover_stale_turns_on_startup(runtime: &DaemonRuntime) -> usize {
 
 /// Removes leftover `cuj1-<nonce>` directories that have no live lease.
 fn reap_orphan_turn_worktrees(runtime: &DaemonRuntime) {
-    let live: BTreeSet<String> = runtime
+    let Some(leases) = runtime
         .kernel_db
         .lock()
         .ok()
         .and_then(|db| db.list_active_worktree_leases().ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| row.worktree_path)
-        .collect();
+    else {
+        // A failed lookup cannot establish which worktrees are safe to reclaim.
+        return;
+    };
+    let live: BTreeSet<String> = leases.into_iter().map(|row| row.worktree_path).collect();
     let Ok(entries) = fs::read_dir(&runtime.orch.worktrees_dir) else {
         return;
     };
@@ -5362,6 +5363,37 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn orphan_scan_requires_a_successful_lease_query() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-012345abcdef") else {
+            return Ok(());
+        };
+        let lease = super::acquire_lease(&rt, &run.to_string_lossy())
+            .ok_or_else(|| std::io::Error::other("lease acquisition failed"))?;
+        super::reap_orphan_turn_worktrees(&rt);
+        assert!(run.is_dir(), "a live lease protects the worktree");
+
+        let db = rusqlite::Connection::open(rt.config.state_dir.join("srx-kernel.db"))?;
+        db.execute_batch("ALTER TABLE worktree_leases RENAME TO unavailable_leases;")?;
+        super::reap_orphan_turn_worktrees(&rt);
+        assert!(run.is_dir(), "a failed query must preserve the worktree");
+        db.execute_batch("ALTER TABLE unavailable_leases RENAME TO worktree_leases;")?;
+        drop(db);
+
+        let released = rt
+            .kernel_db
+            .lock()
+            .unwrap_or_else(|_| panic!("kernel lock"))
+            .release_worktree_lease(lease, srx_sys::OsClock::now_ns(&srx_sys::SystemClock))
+            .unwrap_or_else(|e| panic!("release lease: {e}"));
+        assert!(released);
+        super::reap_orphan_turn_worktrees(&rt);
+        assert!(!run.exists(), "an empty lease list permits cleanup");
+        drop(rt);
+        fs::remove_dir_all(base)?;
+        Ok(())
     }
 
     #[test]
