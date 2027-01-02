@@ -2683,6 +2683,7 @@ impl DaemonRuntime {
             "--approval-dir".to_owned(),
             approval_bridge.dir().to_string_lossy().into_owned(),
         ];
+        args.extend(srx_sys::parent_pid_args());
         if let Some(hp) = history_file.as_ref() {
             args.push("--history-file".to_owned());
             args.push(hp.to_string_lossy().into_owned());

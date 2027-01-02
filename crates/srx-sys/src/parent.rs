@@ -44,6 +44,20 @@ pub fn watch_parent_from_args(args: &mut Vec<String>) -> Result<(), String> {
     }
 }
 
+/// Reports whether `parent_pid` is no longer the parent of this process.
+///
+/// A helper that must clean up before it exits polls this. Off Unix it is always `false`.
+#[must_use]
+pub fn parent_is_gone(parent_pid: u32) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::process::parent_id() != parent_pid;
+    #[cfg(not(unix))]
+    {
+        let _ = parent_pid;
+        false
+    }
+}
+
 fn take_parent_pid(args: &mut Vec<String>) -> Result<Option<u32>, String> {
     let Some(at) = args.iter().position(|a| a == PARENT_PID_FLAG) else {
         return Ok(None);
@@ -65,7 +79,7 @@ fn exit_with_parent(parent_pid: u32) -> Result<(), String> {
     std::thread::Builder::new()
         .name("srx-parent-watch".to_owned())
         .spawn(move || {
-            while std::os::unix::process::parent_id() == parent_pid {
+            while !parent_is_gone(parent_pid) {
                 std::thread::sleep(PARENT_POLL_PERIOD);
             }
             std::process::exit(0);
@@ -126,6 +140,14 @@ mod tests {
         } else {
             assert!(out.is_empty());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_is_gone_only_for_another_pid() {
+        let parent = std::os::unix::process::parent_id();
+        assert!(!parent_is_gone(parent));
+        assert!(parent_is_gone(std::process::id()));
     }
 
     #[test]
