@@ -1156,6 +1156,7 @@ pub fn render_rail(
         );
     for (id, label, tab_kind) in [
         ("rail-logseq-journals", "Journals", 0u8),
+        ("rail-logseq-pages", "All Pages", 4u8),
         ("rail-logseq-srs", "Flashcards", 1u8),
         ("rail-logseq-graph", "Graph", 2u8),
         ("rail-logseq-board", "Whiteboard", 3u8),
@@ -1164,6 +1165,7 @@ pub fn render_rail(
             && matches!(
                 (tab_kind, view.outliner.active_tab),
                 (0, crate::gpui::outliner::DesktopOutlinerTab::Notes)
+                    | (4, crate::gpui::outliner::DesktopOutlinerTab::AllPages)
                     | (1, crate::gpui::outliner::DesktopOutlinerTab::Srs)
                     | (2, crate::gpui::outliner::DesktopOutlinerTab::Graph)
                     | (3, crate::gpui::outliner::DesktopOutlinerTab::Whiteboard)
@@ -1193,6 +1195,11 @@ pub fn render_rail(
                         this.open_journal_view();
                     }
                     match tab_kind {
+                        4 => {
+                            this.outliner
+                                .select_tab(crate::gpui::outliner::DesktopOutlinerTab::AllPages);
+                            this.request_outliner_page_list();
+                        }
                         1 => {
                             this.outliner
                                 .select_tab(crate::gpui::outliner::DesktopOutlinerTab::Srs);

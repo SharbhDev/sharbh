@@ -1321,7 +1321,11 @@ details.srx-canvas-disclosure > summary::-webkit-details-marker { display: none;
 .query-table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.88rem; }\n\
 .query-table th, .query-table td { border: 1px solid var(--border); padding: 0.35rem 0.5rem; text-align: left; }\n\
 .logseq-sb-sec { margin-top: 0.5rem; padding-top: 0.4rem; border-top: 1px solid var(--border); font-size: 0.82rem; }\n\
-.journal-day { margin-top: 0.9rem; padding: var(--sp-card-pad); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); }\n",
+.journal-day { margin-top: 0.9rem; padding: var(--sp-card-pad); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); }\n\
+.logseq-shell-split { grid-template-columns: 220px minmax(0, 1fr) 300px; max-width: 1480px; }\n\
+@media (max-width: 1080px) { .logseq-shell-split { grid-template-columns: 220px minmax(0, 1fr); } }\n\
+.logseq-right-sidebar { display: flex; flex-direction: column; gap: 0.4rem; padding: var(--sp-card-pad); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); align-self: start; }\n\
+.rsb-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 0.35rem; border-bottom: 1px solid var(--border); }\n",
     );
     out
 }

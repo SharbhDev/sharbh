@@ -331,6 +331,9 @@ pub struct MobileOutlinerStore {
     pages: BTreeMap<String, MobileOutlinerPage>,
     settings: MobileOutlinerSettings,
     secrets: LinearSecretMatcher,
+    history_back: Vec<String>,
+    history_forward: Vec<String>,
+    recent_pages: Vec<String>,
 }
 
 impl Default for MobileOutlinerStore {
@@ -350,7 +353,111 @@ impl MobileOutlinerStore {
             pages: BTreeMap::new(),
             settings: MobileOutlinerSettings::default(),
             secrets: LinearSecretMatcher::new(),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            recent_pages: Vec::new(),
         }
+    }
+
+    /// Records a page visit in bounded back/forward history (`<= 64`) and MRU recent list (`<= 16`).
+    pub fn record_visit(&mut self, slug: &str) {
+        let norm = slug.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return;
+        }
+        if let Some(cur) = self.active_slug.clone()
+            && !cur.is_empty()
+            && !cur.eq_ignore_ascii_case(&norm)
+        {
+            self.history_back.push(cur);
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+            self.history_forward.clear();
+        }
+        self.recent_pages.retain(|p| !p.eq_ignore_ascii_case(&norm));
+        self.recent_pages.insert(0, norm);
+        self.recent_pages.truncate(16);
+    }
+
+    /// Pops the previous page from `history_back`, pushing the current page onto `history_forward`.
+    pub fn go_back(&mut self) -> Option<String> {
+        let prev = self.history_back.pop()?;
+        if let Some(cur) = self.active_slug.clone()
+            && !cur.is_empty()
+        {
+            self.history_forward.push(cur);
+            if self.history_forward.len() > 64 {
+                self.history_forward.remove(0);
+            }
+        }
+        if let Some(page) = self.pages.get(&prev) {
+            self.active_rel_path = Some(page.rel_path.clone());
+        }
+        self.active_slug = Some(prev.clone());
+        self.zoomed_block = None;
+        self.recent_pages.retain(|p| !p.eq_ignore_ascii_case(&prev));
+        self.recent_pages.insert(0, prev.clone());
+        self.recent_pages.truncate(16);
+        Some(prev)
+    }
+
+    /// Pops the next page from `history_forward`, pushing the current page onto `history_back`.
+    pub fn go_forward(&mut self) -> Option<String> {
+        let next = self.history_forward.pop()?;
+        if let Some(cur) = self.active_slug.clone()
+            && !cur.is_empty()
+        {
+            self.history_back.push(cur);
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+        }
+        if let Some(page) = self.pages.get(&next) {
+            self.active_rel_path = Some(page.rel_path.clone());
+        }
+        self.active_slug = Some(next.clone());
+        self.zoomed_block = None;
+        self.recent_pages.retain(|p| !p.eq_ignore_ascii_case(&next));
+        self.recent_pages.insert(0, next.clone());
+        self.recent_pages.truncate(16);
+        Some(next)
+    }
+
+    /// Returns MRU visited page slugs (`<= 16`).
+    pub fn recent_pages(&self) -> &[String] {
+        &self.recent_pages
+    }
+
+    /// Returns matching Logseq slash commands for `prefix` (zero heap alloc for static labels).
+    pub fn matching_mobile_slash_commands(prefix: &str) -> Vec<(&'static str, &'static str)> {
+        const CMDS: &[(&str, &str)] = &[
+            ("todo", "Task TODO"),
+            ("doing", "Task DOING"),
+            ("done", "Task DONE"),
+            ("later", "Task LATER"),
+            ("now", "Task NOW"),
+            ("priority-a", "Priority [#A]"),
+            ("priority-b", "Priority [#B]"),
+            ("priority-c", "Priority [#C]"),
+            ("scheduled", "Schedule today"),
+            ("deadline", "Deadline today"),
+            ("card", "Flashcard #card"),
+            ("code", "Code block"),
+            ("quote", "Quote block"),
+            ("embed", "Embed block or page"),
+            ("query", "Query block"),
+            ("draw", "Whiteboard link"),
+        ];
+        let needle = prefix.trim().trim_start_matches('/').to_ascii_lowercase();
+        CMDS.iter()
+            .copied()
+            .filter(|(cmd, desc)| {
+                needle.is_empty()
+                    || cmd.contains(&needle)
+                    || desc.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
     }
 
     /// Returns the active zoomed block index, if any.
@@ -832,6 +939,7 @@ impl MobileOutlinerStore {
         let current = self.active_slug.as_deref()?;
         let parent = self.parent_namespace_slug(current)?;
         let resolved = self.resolve_alias_slug(&parent)?;
+        self.record_visit(&resolved);
         self.active_slug = Some(resolved.clone());
         self.zoomed_block = None;
         self.graph_rev = self.graph_rev.saturating_add(1);
@@ -1828,6 +1936,7 @@ impl MobileOutlinerStore {
                     .target
                     .unwrap_or_else(|| "journals/today.md".to_owned());
                 let slug = self.ensure_page(&rel)?;
+                self.record_visit(&slug);
                 self.active_slug = Some(slug.clone());
                 self.active_rel_path = Some(rel);
                 let diag = is_tv.then(|| "read-only tv kiosk".to_owned());
@@ -1847,6 +1956,7 @@ impl MobileOutlinerStore {
                 } else {
                     (self.ensure_page(&rel)?, rel)
                 };
+                self.record_visit(&slug);
                 self.active_slug = Some(slug.clone());
                 self.active_rel_path = Some(resolved_rel);
                 self.zoomed_block = None;
@@ -3325,5 +3435,36 @@ mod tests {
         assert_eq!(store.open_namespace_parent().as_deref(), Some("arch/net"));
         assert_eq!(store.open_namespace_parent().as_deref(), Some("arch"));
         assert_eq!(store.open_namespace_parent().as_deref(), None);
+    }
+
+    #[test]
+    fn mobile_outliner_history_recent_and_slash_commands_work() {
+        let mut store = MobileOutlinerStore::new();
+        for rel in ["pages/one.md", "pages/two.md", "pages/three.md"] {
+            let _ = store.handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some(rel.to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            );
+        }
+        assert_eq!(
+            store.recent_pages().first().map(String::as_str),
+            Some("three")
+        );
+        assert_eq!(store.go_back().as_deref(), Some("two"));
+        assert_eq!(store.go_back().as_deref(), Some("one"));
+        assert_eq!(store.go_back().as_deref(), None);
+        assert_eq!(store.go_forward().as_deref(), Some("two"));
+        let all_cmds = MobileOutlinerStore::matching_mobile_slash_commands("");
+        assert!(all_cmds.len() >= 16);
+        let sched = MobileOutlinerStore::matching_mobile_slash_commands("sched");
+        assert_eq!(sched.first().map(|c| c.0), Some("scheduled"));
     }
 }

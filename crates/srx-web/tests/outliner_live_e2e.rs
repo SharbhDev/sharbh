@@ -3235,6 +3235,31 @@ mod unix_web_outliner_live_e2e {
         assert!(!jstream_unauth.body.contains("journal-day"));
         assert!(!jstream_unauth.body.contains("logseq-sb-sec"));
         assert!(!jstream_unauth.body.contains("arch"));
+
+        let split_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/notes/arch?ref=arch/net",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&split_auth, "GET /notes/arch?ref=arch/net auth");
+        assert!(
+            split_auth
+                .body
+                .contains("class=\"logseq-shell logseq-shell-split\"")
+        );
+        assert!(
+            split_auth
+                .body
+                .contains("<aside class=\"logseq-right-sidebar\"")
+        );
+        assert!(split_auth.body.contains("arch/net"));
+        let split_unauth = call_one_shot(&server, addr, "GET", "/notes/arch?ref=arch/net", &[], "");
+        assert_strict_zero_js_csp(&split_unauth, "GET /notes/arch?ref=arch/net unauth");
+        assert!(!split_unauth.body.contains("logseq-right-sidebar"));
+        assert!(!split_unauth.body.contains("logseq-sb-sec"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

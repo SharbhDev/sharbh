@@ -41,6 +41,7 @@ pub const MAX_OUTLINER_FILE_BYTES: u64 = 600 * 1024;
 pub enum DesktopOutlinerTab {
     #[default]
     Notes,
+    AllPages,
     Srs,
     Graph,
     Whiteboard,
@@ -133,6 +134,8 @@ pub struct DesktopOutlinerState {
     pub history_back: Vec<String>,
     pub history_forward: Vec<String>,
     pub recent_pages: Vec<String>,
+    pub all_pages_filter: String,
+    pub all_pages_only_favorites: bool,
 }
 
 impl Default for DesktopOutlinerState {
@@ -215,6 +218,8 @@ impl Default for DesktopOutlinerState {
             history_back: Vec::new(),
             history_forward: Vec::new(),
             recent_pages: Vec::new(),
+            all_pages_filter: String::new(),
+            all_pages_only_favorites: false,
         }
     }
 }
@@ -1813,6 +1818,121 @@ impl DesktopOutlinerState {
             self.zoomed_block_idx = Some(idx);
             self.focus_block(idx);
         }
+    }
+
+    /// Steps zoom out one ancestor level (or clears zoom if at the top zoomed level).
+    pub fn zoom_out_one_level(&mut self) -> bool {
+        let Some(z) = self.zoomed_block_idx else {
+            return false;
+        };
+        let anc = block_ancestor_chain(&self.block_tree, z);
+        if anc.len() >= 2 {
+            let parent = anc[anc.len() - 2];
+            self.zoomed_block_idx = Some(parent);
+            self.focus_block(parent);
+        } else {
+            self.zoomed_block_idx = None;
+        }
+        true
+    }
+
+    /// Collapses every block that has at least one child descendant and rebuilds heights.
+    pub fn collapse_all_blocks(&mut self) {
+        let blocks = &self.block_tree.blocks;
+        for i in 0..blocks.len() {
+            if blocks.get(i + 1).is_some_and(|n| n.depth > blocks[i].depth) {
+                self.collapsed_blocks.insert(i);
+            }
+        }
+        if !self
+            .visible_block_indices()
+            .contains(&self.focused_block_idx)
+        {
+            let anc = block_ancestor_chain(&self.block_tree, self.focused_block_idx);
+            if let Some(&first_vis) = anc
+                .iter()
+                .find(|&&a| self.visible_block_indices().contains(&a))
+            {
+                self.focused_block_idx = first_vis;
+            } else {
+                self.focused_block_idx = 0;
+            }
+        }
+        self.rebuild_heights();
+    }
+
+    /// Expands all collapsed blocks and rebuilds heights.
+    pub fn expand_all_blocks(&mut self) {
+        self.collapsed_blocks.clear();
+        self.rebuild_heights();
+    }
+
+    /// Collapses the focused block if it has child descendants.
+    pub fn collapse_focused_block(&mut self) -> bool {
+        let idx = self.focused_block_idx;
+        let has_children = self
+            .block_tree
+            .blocks
+            .get(idx + 1)
+            .zip(self.block_tree.blocks.get(idx))
+            .is_some_and(|(n, cur)| n.depth > cur.depth);
+        if has_children && self.collapsed_blocks.insert(idx) {
+            self.rebuild_heights();
+            return true;
+        }
+        false
+    }
+
+    /// Expands the focused block if it is currently collapsed.
+    pub fn expand_focused_block(&mut self) -> bool {
+        if self.collapsed_blocks.remove(&self.focused_block_idx) {
+            self.rebuild_heights();
+            return true;
+        }
+        false
+    }
+
+    /// Returns merged, filtered, favorites-first `(slug, rel_path, block_count, is_favorite)` entries.
+    pub fn all_pages_catalog(&self) -> Vec<(String, String, u32, bool)> {
+        let mut by_slug: BTreeMap<String, (String, String, u32, bool)> = BTreeMap::new();
+        for p in &self.page_list {
+            let slug = p.slug.clone();
+            let key = slug.to_ascii_lowercase();
+            let is_fav = self.favorites.iter().any(|f| f.eq_ignore_ascii_case(&slug));
+            by_slug.insert(key, (slug, p.rel_path.clone(), 0, is_fav));
+        }
+        if let Some(root) = self.vault_root.as_deref() {
+            let notes = Self::read_local_vault_notes_for_aliases(root);
+            for (rel, text) in notes.into_iter().take(256) {
+                let slug = page_slug_from_rel_path(&rel);
+                let key = slug.to_ascii_lowercase();
+                if by_slug.contains_key(&key) {
+                    continue;
+                }
+                let is_fav = self.favorites.iter().any(|f| f.eq_ignore_ascii_case(&slug));
+                let tree = parse_outliner(&rel, false, &text);
+                by_slug.insert(key, (slug, rel, tree.blocks.len() as u32, is_fav));
+            }
+        }
+        let needle = self.all_pages_filter.trim().to_ascii_lowercase();
+        let mut out: Vec<(String, String, u32, bool)> = by_slug
+            .into_values()
+            .filter(|(slug, rel, _, is_fav)| {
+                if self.all_pages_only_favorites && !*is_fav {
+                    return false;
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                slug.to_ascii_lowercase().contains(&needle)
+                    || rel.to_ascii_lowercase().contains(&needle)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
+        out
     }
 
     /// Resets zoom to the full page root.
@@ -3925,6 +4045,42 @@ pub fn render_outliner_stage(
                 )
                 .child(
                     div()
+                        .id("outliner-fold-all-btn")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.collapse_all_blocks();
+                            cx.notify();
+                        }))
+                        .child("Fold"),
+                )
+                .child(
+                    div()
+                        .id("outliner-expand-all-btn")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.expand_all_blocks();
+                            cx.notify();
+                        }))
+                        .child("Expand"),
+                )
+                .child(
+                    div()
                         .id("outliner-fav-toggle-btn")
                         .px_2()
                         .py_0p5()
@@ -4028,6 +4184,29 @@ pub fn render_outliner_stage(
                             cx.notify();
                         }))
                         .child("Notes"),
+                )
+                .child(
+                    div()
+                        .id("outliner-tab-pages")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if state.active_tab == DesktopOutlinerTab::AllPages {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_canvas
+                        }))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::AllPages);
+                            this.request_outliner_page_list();
+                            cx.notify();
+                        }))
+                        .child("Pages"),
                 )
                 .child(
                     div()
@@ -4226,6 +4405,140 @@ pub fn render_outliner_stage(
             }
         }
         body = body.child(ns_bar);
+    }
+
+    if state.active_tab == DesktopOutlinerTab::AllPages {
+        let catalog = state.all_pages_catalog();
+        let mut panel = div()
+            .id("outliner-all-pages-panel")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("outliner-allpages-all")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(if !state.all_pages_only_favorites {
+                                chrome.bg_selection
+                            } else {
+                                chrome.bg_canvas
+                            }))
+                            .border_1()
+                            .border_color(rgba8(border))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.outliner.all_pages_only_favorites = false;
+                                cx.notify();
+                            }))
+                            .child("All"),
+                    )
+                    .child(
+                        div()
+                            .id("outliner-allpages-favs")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(if state.all_pages_only_favorites {
+                                chrome.bg_selection
+                            } else {
+                                chrome.bg_canvas
+                            }))
+                            .border_1()
+                            .border_color(rgba8(border))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.outliner.all_pages_only_favorites = true;
+                                cx.notify();
+                            }))
+                            .child("★ Favorites"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!("{} pages", catalog.len())),
+                    ),
+            );
+        for (idx, (slug, rel, block_count, is_fav)) in catalog.into_iter().take(128).enumerate() {
+            let open_rel = rel.clone();
+            let pin_slug = slug.clone();
+            let label = if is_fav {
+                format!("★ {slug}")
+            } else {
+                slug.clone()
+            };
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("outliner-ap-row-{idx}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .bg(rgba8(chrome.bg_recessed))
+                    .border_1()
+                    .border_color(rgba8(border))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("outliner-ap-open-{idx}")))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_outliner_page_by_rel_path(open_rel.clone(), None);
+                                cx.notify();
+                            }))
+                            .child(label)
+                            .child(div().text_xs().text_color(rgba8(chrome.fg_muted)).child(
+                                if block_count > 0 {
+                                    format!("{rel} ({block_count} blocks)")
+                                } else {
+                                    rel.clone()
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("outliner-ap-pin-{idx}")))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .border_1()
+                            .border_color(rgba8(border))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.outliner.pin_slug_to_block_stack(&pin_slug);
+                                this.inspector_open = true;
+                                this.active_drawer_tool = srx_kit::ToolId::BlockStack;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
+                            .child("Pin"),
+                    ),
+            );
+        }
+        return body.child(panel);
     }
 
     if state.active_tab == DesktopOutlinerTab::Srs {
@@ -7686,6 +7999,65 @@ favorites = ["Architecture", "../escape", "Roadmap"]
                 .preview_redacted
                 .contains("Safe page")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_all_pages_fold_all_and_zoom_step_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-w46-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("zeta.md"), "- Zeta\n");
+        let _ = std::fs::write(pages.join("alpha.md"), "- Alpha\n");
+
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            favorites: vec!["zeta".to_owned()],
+            ..Default::default()
+        };
+        st.load_document_from_disk("pages/tree.md", "- Root\n  - Mid\n    - Leaf\n", true);
+        st.focus_block(2);
+        st.collapse_all_blocks();
+        assert!(st.collapsed_blocks.contains(&0));
+        assert!(st.collapsed_blocks.contains(&1));
+        assert_eq!(st.focused_block_idx, 0);
+        st.expand_all_blocks();
+        assert!(st.collapsed_blocks.is_empty());
+
+        st.focus_block(0);
+        assert!(st.collapse_focused_block());
+        assert!(st.collapsed_blocks.contains(&0));
+        assert!(st.expand_focused_block());
+        assert!(!st.collapsed_blocks.contains(&0));
+
+        st.zoom_to_block(2);
+        assert_eq!(st.zoomed_block_idx, Some(2));
+        assert!(st.zoom_out_one_level());
+        assert_eq!(st.zoomed_block_idx, Some(1));
+        assert!(st.zoom_out_one_level());
+        assert_eq!(st.zoomed_block_idx, Some(0));
+        assert!(st.zoom_out_one_level());
+        assert_eq!(st.zoomed_block_idx, None);
+        assert!(!st.zoom_out_one_level());
+
+        let all = st.all_pages_catalog();
+        assert_eq!(all.first().map(|e| e.0.as_str()), Some("zeta"));
+        assert!(all[0].3);
+        st.all_pages_only_favorites = true;
+        let favs = st.all_pages_catalog();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].0, "zeta");
+        st.all_pages_only_favorites = false;
+        st.all_pages_filter = "alp".to_owned();
+        let filt = st.all_pages_catalog();
+        assert_eq!(filt.len(), 1);
+        assert_eq!(filt[0].0, "alpha");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

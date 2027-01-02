@@ -1347,6 +1347,26 @@ impl SharbhDesktopView {
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
+                "up" if mod_primary && !alt && !shift => {
+                    let _ = self.outliner.collapse_focused_block();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "down" if mod_primary && !alt && !shift => {
+                    let _ = self.outliner.expand_focused_block();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "." if mod_primary && !alt && !shift => {
+                    self.outliner.zoom_to_block(self.outliner.focused_block_idx);
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "," if mod_primary && !alt && !shift => {
+                    let _ = self.outliner.zoom_out_one_level();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
                 "up" if !mod_primary && !alt => {
                     if !self.outliner.move_completion_selection(-1) {
                         self.outliner.move_focus_visible(-1);

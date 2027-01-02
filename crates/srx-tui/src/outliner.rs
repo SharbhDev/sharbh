@@ -307,6 +307,8 @@ pub struct TuiOutlinerState {
     pub history_back: Vec<String>,
     pub history_forward: Vec<String>,
     pub recent_pages: Vec<String>,
+    pub completion_idx: usize,
+    pub completion_dismissed_at: Option<(usize, usize)>,
     pub status_banner: Option<String>,
 }
 
@@ -359,6 +361,8 @@ impl Default for TuiOutlinerState {
             history_back: Vec::new(),
             history_forward: Vec::new(),
             recent_pages: Vec::new(),
+            completion_idx: 0,
+            completion_dismissed_at: None,
             status_banner: None,
         }
     }
@@ -556,6 +560,7 @@ impl TuiOutlinerState {
         self.redo_stack.clear();
         self.zoomed_block = None;
         self.collapsed = srx_editor::outliner::initial_collapsed_indices(&self.block_tree);
+        self.reset_completion();
         self.refresh_transclusions();
     }
 
@@ -1130,6 +1135,7 @@ impl TuiOutlinerState {
 
     /// Moves focus one visible block up.
     pub fn move_focus_up(&mut self) {
+        self.reset_completion();
         let visible = self.visible_block_indices();
         if let Some(pos) = visible.iter().position(|&i| i == self.focused_block) {
             if pos > 0 {
@@ -1142,6 +1148,7 @@ impl TuiOutlinerState {
 
     /// Moves focus one visible block down.
     pub fn move_focus_down(&mut self) {
+        self.reset_completion();
         let visible = self.visible_block_indices();
         if let Some(pos) = visible.iter().position(|&i| i == self.focused_block) {
             if pos + 1 < visible.len() {
@@ -1714,6 +1721,7 @@ impl TuiOutlinerState {
             .is_ok()
         {
             self.edit_cursor_byte = self.edit_cursor_byte.saturating_add(ch.len_utf8());
+            self.reset_completion();
             true
         } else {
             false
@@ -1769,10 +1777,281 @@ impl TuiOutlinerState {
             .is_ok()
         {
             self.edit_cursor_byte = del_start;
+            self.reset_completion();
             true
         } else {
             false
         }
+    }
+
+    /// Resets edit-mode slash/wikilink completion selection and dismissal state.
+    pub fn reset_completion(&mut self) {
+        self.completion_idx = 0;
+        self.completion_dismissed_at = None;
+    }
+
+    /// Returns active `/<prefix>` slash command candidates at the caret (`<= 8` items).
+    #[allow(clippy::type_complexity)]
+    pub fn active_slash_suggestions(
+        &self,
+    ) -> Option<(usize, String, Vec<(&'static str, &'static str)>)> {
+        const CMDS: &[(&str, &str)] = &[
+            ("todo", "Task TODO"),
+            ("doing", "Task DOING"),
+            ("done", "Task DONE"),
+            ("later", "Task LATER"),
+            ("now", "Task NOW"),
+            ("priority-a", "Priority [#A]"),
+            ("priority-b", "Priority [#B]"),
+            ("priority-c", "Priority [#C]"),
+            ("scheduled", "Schedule today"),
+            ("deadline", "Deadline today"),
+            ("card", "Flashcard #card"),
+            ("code", "Code block"),
+            ("quote", "Quote block"),
+            ("embed", "Embed block/page"),
+            ("query", "Query block"),
+            ("draw", "Whiteboard link"),
+        ];
+        let (start, end) = self.focused_body_bounds()?;
+        let body = self.source_text.get(start..end)?;
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let slash_pos = prefix.rfind('/')?;
+        if slash_pos > 0 && !prefix[..slash_pos].ends_with(char::is_whitespace) {
+            return None;
+        }
+        let filter = &prefix[slash_pos + 1..];
+        if filter.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let needle = filter.to_ascii_lowercase();
+        let matches: Vec<(&'static str, &'static str)> = CMDS
+            .iter()
+            .copied()
+            .filter(|(cmd, desc)| {
+                needle.is_empty()
+                    || cmd.contains(&needle)
+                    || desc.to_ascii_lowercase().contains(&needle)
+            })
+            .take(8)
+            .collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some((slash_pos, filter.to_owned(), matches))
+        }
+    }
+
+    /// Returns active `[[<query>` wikilink candidates at the caret (`<= 8` items).
+    pub fn active_wikilink_suggestions(&self) -> Option<(usize, String, Vec<String>)> {
+        let (start, end) = self.focused_body_bounds()?;
+        let body = self.source_text.get(start..end)?;
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let open_pos = prefix.rfind("[[")?;
+        let query = &prefix[open_pos + 2..];
+        if query.contains("]]") || query.contains('\n') {
+            return None;
+        }
+        let needle = query.to_ascii_lowercase();
+        let mut pool: Vec<String> = Vec::new();
+        for p in &self.page_list {
+            if !pool.iter().any(|x| x.eq_ignore_ascii_case(&p.slug)) {
+                pool.push(p.slug.clone());
+            }
+        }
+        for fav in &self.favorites {
+            if !pool.iter().any(|x| x.eq_ignore_ascii_case(fav)) {
+                pool.push(fav.clone());
+            }
+        }
+        if let Some(root) = self.vault_root.as_deref() {
+            for rel in Self::list_local_vault_page_rel_paths(root) {
+                if let Some(slug) = srx_editor::outliner::namespace_slug_from_rel_path(&rel)
+                    && !pool.iter().any(|x| x.eq_ignore_ascii_case(&slug))
+                {
+                    pool.push(slug);
+                }
+            }
+        }
+        let matches: Vec<String> = pool
+            .into_iter()
+            .filter(|s| needle.is_empty() || s.to_ascii_lowercase().contains(&needle))
+            .take(8)
+            .collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some((open_pos, query.to_owned(), matches))
+        }
+    }
+
+    fn active_completion_trigger(&self) -> Option<(usize, usize)> {
+        if let Some((pos, _, cmds)) = self.active_slash_suggestions()
+            && !cmds.is_empty()
+        {
+            return Some((self.focused_block, pos));
+        }
+        if let Some((pos, _, cands)) = self.active_wikilink_suggestions()
+            && !cands.is_empty()
+        {
+            return Some((self.focused_block, pos));
+        }
+        None
+    }
+
+    /// Returns `true` when an edit-mode completion menu is active and not dismissed.
+    pub fn is_completion_visible(&self) -> bool {
+        let Some(trig) = self.active_completion_trigger() else {
+            return false;
+        };
+        self.completion_dismissed_at != Some(trig)
+    }
+
+    /// Moves the highlighted completion item by `delta`, wrapping around.
+    pub fn move_completion_selection(&mut self, delta: isize) -> bool {
+        if !self.is_completion_visible() {
+            return false;
+        }
+        let len = if let Some((_, _, cmds)) = self.active_slash_suggestions() {
+            cmds.len()
+        } else if let Some((_, _, cands)) = self.active_wikilink_suggestions() {
+            cands.len()
+        } else {
+            0
+        };
+        if len == 0 {
+            return false;
+        }
+        self.completion_idx =
+            (self.completion_idx as isize + delta).rem_euclid(len as isize) as usize;
+        true
+    }
+
+    /// Dismisses the active completion menu at the current trigger position.
+    pub fn dismiss_completion(&mut self) -> bool {
+        if !self.is_completion_visible() {
+            return false;
+        }
+        if let Some(trig) = self.active_completion_trigger() {
+            self.completion_dismissed_at = Some(trig);
+            return true;
+        }
+        false
+    }
+
+    /// Replaces the active `/<filter>` token with its Logseq expansion.
+    pub fn apply_slash_command(&mut self, command: &str) -> Result<bool, String> {
+        let Some((slash_pos, _, _)) = self.active_slash_suggestions() else {
+            return Ok(false);
+        };
+        let Some((start, end)) = self.focused_body_bounds() else {
+            return Ok(false);
+        };
+        let body = self.source_text.get(start..end).unwrap_or("");
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let today = Self::today_journal_rel_path(self.vault_root.as_deref());
+        let today_ymd = Self::parse_journal_ymd(&today)
+            .map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
+            .unwrap_or_else(|| "2027-01-01".to_owned());
+        let replacement = match command {
+            "todo" => "TODO ".to_owned(),
+            "doing" => "DOING ".to_owned(),
+            "done" => "DONE ".to_owned(),
+            "later" => "LATER ".to_owned(),
+            "now" => "NOW ".to_owned(),
+            "priority-a" => "[#A] ".to_owned(),
+            "priority-b" => "[#B] ".to_owned(),
+            "priority-c" => "[#C] ".to_owned(),
+            "scheduled" => format!("SCHEDULED: <{today_ymd}>"),
+            "deadline" => format!("DEADLINE: <{today_ymd}>"),
+            "card" => "#card ".to_owned(),
+            "code" => "#+BEGIN_SRC ".to_owned(),
+            "quote" => "#+BEGIN_QUOTE".to_owned(),
+            "embed" => "{{embed [[]]}}".to_owned(),
+            "query" => "{{query ()}}".to_owned(),
+            "draw" => "[[whiteboard/new]]".to_owned(),
+            other => format!("{other} "),
+        };
+        let mut updated = String::with_capacity(body.len() + replacement.len());
+        updated.push_str(&body[..slash_pos]);
+        updated.push_str(&replacement);
+        updated.push_str(&body[cur..]);
+        let new_cur = slash_pos + replacement.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block,
+            &updated,
+        ) {
+            self.apply_text_edit(edit)?;
+            self.edit_cursor_byte = new_cur;
+            self.reset_completion();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Replaces the active `[[<query>` token with `[[{slug}]]`.
+    pub fn apply_wikilink_completion(&mut self, slug: &str) -> Result<bool, String> {
+        let Some((open_pos, _, _)) = self.active_wikilink_suggestions() else {
+            return Ok(false);
+        };
+        let Some((start, end)) = self.focused_body_bounds() else {
+            return Ok(false);
+        };
+        let body = self.source_text.get(start..end).unwrap_or("");
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let inserted = format!("[[{slug}]]");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..open_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = open_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block,
+            &updated,
+        ) {
+            self.apply_text_edit(edit)?;
+            self.edit_cursor_byte = new_cur;
+            self.reset_completion();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Accepts the currently highlighted slash or wikilink completion item.
+    pub fn accept_completion(&mut self) -> Result<bool, String> {
+        if !self.is_completion_visible() {
+            return Ok(false);
+        }
+        if let Some((_, _, cmds)) = self.active_slash_suggestions()
+            && !cmds.is_empty()
+        {
+            let idx = self.completion_idx.min(cmds.len() - 1);
+            return self.apply_slash_command(cmds[idx].0);
+        }
+        if let Some((_, _, cands)) = self.active_wikilink_suggestions()
+            && !cands.is_empty()
+        {
+            let idx = self.completion_idx.min(cands.len() - 1);
+            let slug = cands[idx].clone();
+            return self.apply_wikilink_completion(&slug);
+        }
+        Ok(false)
     }
 
     /// Deletes the character at the caret inside the focused block.
@@ -3341,6 +3620,45 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 format!("{prefix}{indent}{marker} {task_badge}{text}{due_suffix}{clock_suffix}"),
                 style,
             )));
+            if focused && state.editing_mode && state.is_completion_visible() {
+                if let Some((_, _, cmds)) = state.active_slash_suggestions() {
+                    let sel = state.completion_idx.min(cmds.len().saturating_sub(1));
+                    let items: Vec<String> = cmds
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, (cmd, _))| {
+                            if i == sel {
+                                format!(">/{cmd}")
+                            } else {
+                                format!("/{cmd}")
+                            }
+                        })
+                        .collect();
+                    lines.push(Line::from(format!(
+                        "    {indent}[{}]",
+                        scrub_tui_text(&items.join("  "))
+                    )));
+                } else if let Some((_, _, cands)) = state.active_wikilink_suggestions() {
+                    let sel = state.completion_idx.min(cands.len().saturating_sub(1));
+                    let items: Vec<String> = cands
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, slug)| {
+                            if i == sel {
+                                format!(">[[{slug}]]")
+                            } else {
+                                format!("[[{slug}]]")
+                            }
+                        })
+                        .collect();
+                    lines.push(Line::from(format!(
+                        "    {indent}[{}]",
+                        scrub_tui_text(&items.join("  "))
+                    )));
+                }
+            }
             if let Some(callout) =
                 srx_editor::outliner::parse_block_callout(&state.source_text, block)
             {
@@ -3387,7 +3705,7 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     }
     lines.push(Line::from(""));
     let footer = if state.editing_mode {
-        "EDIT: type text | Enter:Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Done+Save"
+        "EDIT: type text | /:Slash [[:Link Enter:Accept/Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Dismiss/Save"
     } else {
         "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
     };
@@ -5049,6 +5367,47 @@ favorites = ["Arch", "Roadmap"]
             .collect::<Vec<_>>()
             .join("\n");
         assert!(sb.contains("Recent ("));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_edit_mode_slash_and_wikilink_completion_nav_and_dismiss_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-w46-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("alpha.md"), "- Alpha\n");
+        let _ = std::fs::write(pages.join("beta.md"), "- Beta\n");
+
+        let mut st = TuiOutlinerState::default();
+        st.open_rel_path_or_starter(&dir, "pages/alpha.md")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        st.enter_edit_mode();
+        st.source_text = "- /\n".to_owned();
+        st.block_tree = parse_outliner("pages/alpha.md", true, &st.source_text);
+        st.edit_cursor_byte = 1;
+        assert!(st.is_completion_visible());
+        assert!(st.move_completion_selection(1));
+        assert_eq!(st.completion_idx, 1);
+        assert!(st.dismiss_completion());
+        assert!(!st.is_completion_visible());
+        st.insert_char_in_focused_block('t');
+        assert!(st.is_completion_visible());
+        assert_eq!(st.completion_idx, 0);
+        assert_eq!(st.accept_completion().ok(), Some(true));
+        assert!(st.source_text.contains("TODO "));
+
+        st.source_text = "- See [[be\n".to_owned();
+        st.block_tree = parse_outliner("pages/alpha.md", true, &st.source_text);
+        st.edit_cursor_byte = 8;
+        assert!(st.is_completion_visible());
+        assert_eq!(st.accept_completion().ok(), Some(true));
+        assert!(st.source_text.contains("[[beta]]"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

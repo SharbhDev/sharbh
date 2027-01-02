@@ -1918,6 +1918,23 @@ fn slug_from_rel_path(rel_path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn resolve_web_pinned_ref(
+    workspace_dir: &Path,
+    req: &HttpRequest,
+) -> Option<crate::outliner::WebPinnedRef> {
+    let raw = req.query.get("ref")?.trim();
+    if raw.is_empty() || validate_notes_slug(raw).is_err() {
+        return None;
+    }
+    let (rel_path, _) = resolve_vault_slug_or_alias(workspace_dir, raw);
+    let (markdown, _, _) = read_redacted_vault_note(workspace_dir, &rel_path).ok()?;
+    Some(crate::outliner::WebPinnedRef {
+        slug: raw.to_ascii_lowercase(),
+        rel_path,
+        markdown,
+    })
+}
+
 fn resolve_vault_slug_or_alias(workspace_dir: &Path, slug: &str) -> (String, bool) {
     let settings = crate::outliner::read_web_vault_settings(workspace_dir);
     let lower = slug.to_ascii_lowercase();
@@ -2580,9 +2597,14 @@ fn dispatch(
                             &markdown,
                         );
                         let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                        let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
+                        let close_href = format!(
+                            "/journal?path={}",
+                            crate::outliner::percent_encode_query_value(safe_path)
+                        );
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_sidebar(
+                            crate::outliner::render_journal_page_full_with_right_sidebar(
                                 safe_path,
                                 &markdown,
                                 backlinks.as_ref(),
@@ -2598,6 +2620,7 @@ fn dispatch(
                                 None,
                                 &web_settings.favorites,
                                 &sidebar_pages,
+                                pinned_ref.as_ref().map(|r| (r, close_href.as_str())),
                             ),
                         )
                     } else {
@@ -2675,9 +2698,14 @@ fn dispatch(
                             &rel_path,
                         );
                         let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                        let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
+                        let close_href = format!(
+                            "/notes/{}",
+                            crate::outliner::percent_encode_query_value(safe_slug)
+                        );
                         HttpResponse::html(
                             200,
-                            crate::outliner::render_journal_page_full_with_sidebar(
+                            crate::outliner::render_journal_page_full_with_right_sidebar(
                                 &rel_path,
                                 &markdown,
                                 backlinks.as_ref(),
@@ -2693,6 +2721,7 @@ fn dispatch(
                                 Some(&ns_hierarchy),
                                 &web_settings.favorites,
                                 &sidebar_pages,
+                                pinned_ref.as_ref().map(|r| (r, close_href.as_str())),
                             ),
                         )
                     } else {

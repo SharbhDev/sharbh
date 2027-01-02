@@ -990,7 +990,7 @@ pub(crate) fn reconstruct_note_body(submitted: &str, disk: &str) -> String {
     }
 }
 
-fn percent_encode_query_value(input: &str) -> String {
+pub(crate) fn percent_encode_query_value(input: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -1009,8 +1009,16 @@ fn percent_encode_query_value(input: &str) -> String {
     out
 }
 
+/// Read-only reference note displayed in the `0 B JS` 3-column Logseq right sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebPinnedRef {
+    pub slug: String,
+    pub rel_path: String,
+    pub markdown: String,
+}
+
 fn ssr_shell(title: &str, body: &str) -> String {
-    ssr_shell_with_sidebar(title, body, &[], &[])
+    ssr_shell_with_sidebars(title, body, &[], &[], None)
 }
 
 fn ssr_shell_with_sidebar(
@@ -1018,6 +1026,20 @@ fn ssr_shell_with_sidebar(
     body: &str,
     sidebar_favorites: &[String],
     sidebar_pages: &[String],
+) -> String {
+    ssr_shell_with_sidebars(title, body, sidebar_favorites, sidebar_pages, None)
+}
+
+fn ssr_shell_with_sidebars(
+    title: &str,
+    body: &str,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+    pinned_ref: Option<(
+        &WebPinnedRef,
+        &str,
+        &std::collections::BTreeMap<String, String>,
+    )>,
 ) -> String {
     let mut sb_extra = String::new();
     if !sidebar_favorites.is_empty() {
@@ -1042,6 +1064,35 @@ fn ssr_shell_with_sidebar(
         }
         sb_extra.push_str("</div>");
     }
+    let (shell_class, right_sb_html) = if let Some((r, close_href, macros)) = pinned_ref {
+        let hash_hex = bytes_to_hex(&srx_editor::compute_streamed_blake3(
+            &srx_editor::RopeBuffer::from_str(&r.markdown),
+        ));
+        let empty_trans = std::collections::BTreeMap::new();
+        let blocks_html = render_outliner_blocks_html_with_context(
+            &r.rel_path,
+            &r.markdown,
+            &hash_hex,
+            None,
+            false,
+            macros,
+            None,
+            &empty_trans,
+        );
+        (
+            "logseq-shell logseq-shell-split",
+            format!(
+                "<aside class=\"logseq-right-sidebar\" aria-label=\"Pinned reference\">\
+<div class=\"rsb-head\"><strong><a href=\"{}\">{}</a></strong> \
+<a href=\"{}\" title=\"Close reference\">×</a></div>{blocks_html}</aside>",
+                note_href(&r.slug),
+                html_escape(&r.slug),
+                escape_attr_value(close_href)
+            ),
+        )
+    } else {
+        ("logseq-shell", String::new())
+    };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -1066,7 +1117,7 @@ fn ssr_shell_with_sidebar(
 <a href=\"/outliner/settings\">Settings</a>\
 </nav>\
 </div></header>\
-<div class=\"logseq-shell\">\
+<div class=\"{shell_class}\">\
 <aside class=\"logseq-sidebar\" aria-label=\"Logseq sidebar\">\
 <form method=\"get\" action=\"/notes\" class=\"logseq-quick-find\">\
 <input type=\"text\" name=\"q\" aria-label=\"Find or create page\" placeholder=\"Find or create page...\">\
@@ -1087,12 +1138,14 @@ fn ssr_shell_with_sidebar(
 {}\
 </aside>\
 <main class=\"wrap srx-prose\">{}</main>\
+{}\
 </div>\
 <footer class=\"footer\">Sharbh Outliner &middot; Apache-2.0 &middot; 0 Cookies &middot; 0 Web Storage &middot; 0 B JS</footer>\
 </body></html>",
         html_escape(title),
         sb_extra,
-        body
+        body,
+        right_sb_html
     )
 }
 
@@ -2340,6 +2393,46 @@ pub fn render_journal_page_full_with_sidebar(
     sidebar_favorites: &[String],
     sidebar_pages: &[String],
 ) -> String {
+    render_journal_page_full_with_right_sidebar(
+        rel_path,
+        markdown,
+        backlinks,
+        session_token,
+        notice,
+        is_operator,
+        templates,
+        is_favorite,
+        macros,
+        zoom_block,
+        transclusions,
+        alias_mentions,
+        hierarchy,
+        sidebar_favorites,
+        sidebar_pages,
+        None,
+    )
+}
+
+/// Renders the `0 B JS` SSR `/journal` or `/notes/:slug` view with optional read-only right sidebar.
+#[allow(clippy::too_many_arguments)]
+pub fn render_journal_page_full_with_right_sidebar(
+    rel_path: &str,
+    markdown: &str,
+    backlinks: Option<&GraphBacklinksResp>,
+    session_token: Option<&str>,
+    notice: Option<&str>,
+    is_operator: bool,
+    templates: &[String],
+    is_favorite: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    zoom_block: Option<usize>,
+    transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
+    alias_mentions: &[srx_editor::outliner::UnlinkedAliasMention],
+    hierarchy: Option<&srx_editor::outliner::NamespaceHierarchy>,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+    pinned_ref: Option<(&WebPinnedRef, &str)>,
+) -> String {
     let digest = srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(markdown));
     let blake3_hex = bytes_to_hex(&digest);
     let mut body = format!("<h1>{}</h1>", html_escape(rel_path));
@@ -2498,6 +2591,25 @@ pub fn render_journal_page_full_with_sidebar(
                 kind,
                 html_escape(&hit.snippet_redacted)
             ));
+            if session_token.is_some() {
+                let ref_href = if rel_path.starts_with("journals/") {
+                    format!(
+                        "/journal?path={}&ref={}",
+                        percent_encode_query_value(rel_path),
+                        percent_encode_query_value(&hit.src_slug)
+                    )
+                } else {
+                    format!(
+                        "{}?ref={}",
+                        note_href(&slug),
+                        percent_encode_query_value(&hit.src_slug)
+                    )
+                };
+                body.push_str(&format!(
+                    " <a href=\"{}\" title=\"Open in right sidebar\">⊞</a>",
+                    escape_attr_value(&ref_href)
+                ));
+            }
             if !hit.linked
                 && let Some(tok) = session_token
                 && is_operator
@@ -2575,7 +2687,13 @@ pub fn render_journal_page_full_with_sidebar(
         }
         body.push_str("</ul></section>");
     }
-    ssr_shell_with_sidebar(rel_path, &body, sidebar_favorites, sidebar_pages)
+    ssr_shell_with_sidebars(
+        rel_path,
+        &body,
+        sidebar_favorites,
+        sidebar_pages,
+        pinned_ref.map(|(r, close_href)| (r, close_href, macros)),
+    )
 }
 
 /// Lists up to `limit` (`<= 14`) dated journal files under configured `journals_dir`, newest first.
@@ -5083,5 +5201,37 @@ mod tests {
         assert!(!empty_unauth.contains("logseq-sb-sec"));
         assert!(!empty_unauth.contains("arch"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_split_right_sidebar_renders_zero_js_escapes_xss_and_omits_when_none() {
+        let macros = std::collections::BTreeMap::new();
+        let plain = ssr_shell_with_sidebars("Notes", "<p>Main</p>", &[], &[], None);
+        assert_zero_js_zero_storage(&plain);
+        assert!(!plain.contains("logseq-right-sidebar"));
+        assert!(!plain.contains("logseq-shell-split"));
+
+        let pinned = WebPinnedRef {
+            slug: "ref<one>".to_owned(),
+            rel_path: "pages/ref.md".to_owned(),
+            markdown: "- Pinned <script>x()</script>\n".to_owned(),
+        };
+        let split = ssr_shell_with_sidebars(
+            "Notes",
+            "<p>Main</p>",
+            &[],
+            &[],
+            Some((&pinned, "/notes/home", &macros)),
+        );
+        assert_zero_js_zero_storage(&split);
+        assert!(split.contains("class=\"logseq-shell logseq-shell-split\""));
+        assert!(split.contains("<aside class=\"logseq-right-sidebar\""));
+        assert!(split.contains("ref&lt;one&gt;"));
+        assert!(split.contains("&lt;script&gt;x()&lt;/script&gt;"));
+        assert!(!split.contains("<script>x()</script>"));
+        assert!(split.contains("href=\"/notes/home\""));
+        let css = crate::ui::build_app_css();
+        assert!(css.contains(".logseq-shell-split"));
+        assert!(css.contains(".logseq-right-sidebar"));
     }
 }

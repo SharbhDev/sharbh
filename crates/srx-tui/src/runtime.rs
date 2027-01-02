@@ -1127,18 +1127,28 @@ pub fn handle_key_event(
         } else if app.outliner.editing_mode {
             match key.code {
                 KeyCode::Esc => {
-                    app.outliner.exit_edit_mode();
-                    if app.outliner.dirty
-                        && let (Some(b), Some(root)) = (bridge, workspace_root)
-                    {
-                        match app.outliner.save_to_daemon(b, root) {
-                            Ok(_) => refresh_tui_outliner_context(app, workspace_root, bridge),
-                            Err(err) => app.push_chat_line(&format!("[outliner] save: {err}")),
+                    if !app.outliner.dismiss_completion() {
+                        app.outliner.exit_edit_mode();
+                        if app.outliner.dirty
+                            && let (Some(b), Some(root)) = (bridge, workspace_root)
+                        {
+                            match app.outliner.save_to_daemon(b, root) {
+                                Ok(_) => refresh_tui_outliner_context(app, workspace_root, bridge),
+                                Err(err) => app.push_chat_line(&format!("[outliner] save: {err}")),
+                            }
                         }
                     }
                 }
+                KeyCode::Up => {
+                    let _ = app.outliner.move_completion_selection(-1);
+                }
+                KeyCode::Down => {
+                    let _ = app.outliner.move_completion_selection(1);
+                }
                 KeyCode::Enter => {
-                    let _ = app.outliner.split_or_insert_block();
+                    if !matches!(app.outliner.accept_completion(), Ok(true)) {
+                        let _ = app.outliner.split_or_insert_block();
+                    }
                 }
                 KeyCode::Backspace => {
                     let _ = app.outliner.backspace_in_focused_block();
