@@ -138,7 +138,7 @@ cargo xtask docs check
 
 You can also invoke these commands through the `srx research` front-door.
 
-* `research check --strict` enforces eleven-axis domain floors: `min_domain_papers = 53`, `min_peer_reviewed = 38`, `min_recent = 39` (`2025+`), `min_adopt = 13`, `min_validate = 10`, `min_baseline = 10`, `min_multi_claim = 10`, `min_cached_pdf = 10`, `min_threat = 10`, `min_counterpoint = 10`, `require_threat`, and `require_counterpoint`.
+* `research check --strict` enforces eleven-axis domain floors: `min_domain_papers = 54`, `min_peer_reviewed = 39`, `min_recent = 40` (`2025+`), `min_adopt = 14`, `min_validate = 10`, `min_baseline = 10`, `min_multi_claim = 10`, `min_cached_pdf = 10`, `min_threat = 10`, `min_counterpoint = 10`, `require_threat`, and `require_counterpoint`.
 * `.githooks/pre-commit` enforces `research check --strict`, `audit-citations`, and `audit-coverage --strict` on every commit outside worker mode.
 * `research audit-coverage --strict` requires evidence sections on five normative families: `active_specs`, `subsystem_features`, `active_adrs`, `active_principles`, and `active_design`. It accepts `## 6. Evidence Base` or `## Research Evidence Base` on core principles. It also enforces a `95%` catalog citation floor and a `90%` per-domain citation floor.
 
