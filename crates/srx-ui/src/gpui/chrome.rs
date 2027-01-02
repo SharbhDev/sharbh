@@ -539,7 +539,7 @@ pub fn render_titlebar(
                                     "btn-tool-browser",
                                     "globe",
                                     "Browser",
-                                    show_text_labels,
+                                    false,
                                     view.inspector_open
                                         && view.active_drawer_tool == srx_kit::ToolId::Browser,
                                     inner_r,
