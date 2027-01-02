@@ -93,6 +93,43 @@ impl Default for BinLockStore {
     }
 }
 
+fn ensure_no_symlink_parent_ancestors(parent: &Path, label: &str) -> Result<(), SandboxError> {
+    for anc in parent.ancestors() {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") || anc == Path::new(".") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(anc.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(SandboxError::PolicyDenied(format!(
+                "{label} '{}' must be a non-symlink directory",
+                anc.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_bin_locks_file_path(path: &Path) -> Result<(), SandboxError> {
+    srx_sys::validate_clean_dir_path(path, "bin-locks path")
+        .map_err(|e| SandboxError::PolicyDenied(format!("invalid bin-locks path: {e}")))?;
+    let raw = path.to_string_lossy();
+    let untrimmed_leaf = path.file_name().is_some_and(|n| {
+        let s = n.to_string_lossy();
+        s.trim() != s
+    });
+    if raw.trim() != raw.as_ref() || untrimmed_leaf {
+        return Err(SandboxError::PolicyDenied(
+            "bin-locks path must not have leading or trailing whitespace".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl BinLockStore {
     /// Creates an empty lockfile store at [`BIN_LOCKS_SCHEMA_VERSION`].
     pub fn new() -> Self {
@@ -109,16 +146,11 @@ impl BinLockStore {
 
     /// Loads `bin-locks.toml` with symlink, permission, hardlink, and size checks. Missing files return an empty store.
     pub fn load(path: &Path) -> Result<Self, SandboxError> {
-        srx_sys::validate_clean_dir_path(path, "bin-locks path")
-            .map_err(|e| SandboxError::PolicyDenied(format!("invalid bin-locks path: {e}")))?;
+        validate_bin_locks_file_path(path)?;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
-            && let Ok(parent_meta) = fs::symlink_metadata(parent)
-            && (parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir())
         {
-            return Err(SandboxError::PolicyDenied(
-                "bin-locks parent directory must be a non-symlink directory".to_owned(),
-            ));
+            ensure_no_symlink_parent_ancestors(parent, "bin-locks parent directory")?;
         }
         let Some(file) = srx_sys::open_regular_read_nofollow_if_exists(path)
             .map_err(|e| SandboxError::PolicyDenied(format!("open bin-locks.toml failed: {e}")))?
@@ -167,8 +199,7 @@ impl BinLockStore {
 
     /// Saves `bin-locks.toml` atomically inside a `0700` parent dir with `0600` file mode.
     pub fn save(&self, path: &Path) -> Result<(), SandboxError> {
-        srx_sys::validate_clean_dir_path(path, "bin-locks path")
-            .map_err(|e| SandboxError::PolicyDenied(format!("invalid bin-locks path: {e}")))?;
+        validate_bin_locks_file_path(path)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -177,6 +208,7 @@ impl BinLockStore {
                     "bin-locks path must include a parent directory".to_owned(),
                 )
             })?;
+        ensure_no_symlink_parent_ancestors(parent, "bin-locks parent directory")?;
         let filename = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
             SandboxError::PolicyDenied("bin-locks path must end in a UTF-8 filename".to_owned())
         })?;
@@ -1085,6 +1117,43 @@ mod tests {
         symlink(real_parent, &sym_parent).map_err(|e| e.to_string())?;
         let (_, sha) = resolve_and_hash_binary(&bin).map_err(|e| e.to_string())?;
         assert!(verify_canonical_binary_nofollow(&sym_parent.join("tool-bin"), &sha).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn bin_locks_load_and_save_reject_symlink_ancestors_and_padded_paths() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-bl-anc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        let sub = real.join("sub");
+        fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+
+        let store = BinLockStore::new();
+        let padded_root = PathBuf::from(format!(" {}", sub.display()));
+        assert!(BinLockStore::load(&padded_root.join(BIN_LOCKS_FILENAME)).is_err());
+        assert!(store.save(&padded_root.join(BIN_LOCKS_FILENAME)).is_err());
+        assert!(BinLockStore::load(&sub.join(format!(" {BIN_LOCKS_FILENAME}"))).is_err());
+        assert!(
+            store
+                .save(&sub.join(format!(" {BIN_LOCKS_FILENAME}")))
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let sym = dir.join("sym");
+            std::os::unix::fs::symlink(&real, &sym).map_err(|e| e.to_string())?;
+            assert!(BinLockStore::load(&sym.join(BIN_LOCKS_FILENAME)).is_err());
+            assert!(store.save(&sym.join(BIN_LOCKS_FILENAME)).is_err());
+            assert!(BinLockStore::load(&sym.join("sub").join(BIN_LOCKS_FILENAME)).is_err());
+            assert!(
+                store
+                    .save(&sym.join("sub").join(BIN_LOCKS_FILENAME))
+                    .is_err()
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

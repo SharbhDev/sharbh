@@ -181,6 +181,22 @@ pub fn validate_cow_writeback_paths(
             "CoW writeback path count exceeds {MAX_COW_WRITEBACK_PATHS}"
         )));
     }
+    let root_raw = worktree_root.to_str().ok_or_else(|| {
+        SandboxError::PolicyDenied("worktree_root must be valid UTF-8".to_owned())
+    })?;
+    if root_raw.is_empty()
+        || root_raw.trim() != root_raw
+        || root_raw.chars().any(is_invisible_or_control)
+        || worktree_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(SandboxError::PolicyDenied(
+            "worktree_root must be non-empty, trimmed, and free of '..' or control chars"
+                .to_owned(),
+        ));
+    }
+    ensure_no_symlink_ancestors_dir(worktree_root, "worktree_root")?;
     let canon_root = fs::canonicalize(worktree_root).map_err(|e| {
         SandboxError::PolicyDenied(format!("canonicalize worktree_root failed: {e}"))
     })?;
@@ -268,18 +284,50 @@ pub fn validate_cow_writeback_paths(
     Ok(resolved)
 }
 
+fn ensure_no_symlink_ancestors_dir(dir: &Path, label: &str) -> Result<(), SandboxError> {
+    for anc in dir.ancestors() {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") || anc == Path::new(".") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(anc.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(SandboxError::PolicyDenied(format!(
+                "{label} ancestor '{}' must be a non-symlink directory",
+                anc.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_abs_clean_path(path: &Path, label: &str) -> Result<(), SandboxError> {
     let raw = path
         .to_str()
         .ok_or_else(|| SandboxError::PolicyDenied(format!("{label} must be valid UTF-8")))?;
+    let untrimmed_leaf = path.file_name().is_some_and(|n| {
+        let s = n.to_string_lossy();
+        s.trim() != s
+    });
     if raw.is_empty()
+        || raw.trim() != raw
+        || untrimmed_leaf
         || raw.chars().any(is_invisible_or_control)
         || !path.is_absolute()
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err(SandboxError::PolicyDenied(format!(
-            "{label} must be absolute and free of '..' or control chars"
+            "{label} must be absolute, trimmed, and free of '..' or control chars"
         )));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_no_symlink_ancestors_dir(parent, label)?;
     }
     Ok(())
 }

@@ -257,3 +257,73 @@ fn cow_writeback_paths_enforce_root_containment_and_block_symlinks() -> TestResu
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn tier1_rejects_symlink_ancestors_and_padded_paths() -> TestResult {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!("t1a{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real = dir.join("r");
+        let sub = real.join("s");
+        let sym = dir.join("l");
+        fs::create_dir_all(&sub)?;
+        std::os::unix::fs::symlink(&real, &sym)?;
+
+        let bin = sub.join("bin");
+        let bin_bytes = b"tier1-pinned-binary";
+        fs::write(&bin, bin_bytes)?;
+        let sha = sha256_hex_lower(bin_bytes);
+        let sym_bin = sym.join("s").join("bin");
+        let padded_bin = PathBuf::from(format!(" {}", bin.display()));
+        assert!(
+            AppleContainerSandboxConfig {
+                binary_path: sym_bin,
+                expected_sha256_hex: sha.clone(),
+            }
+            .verify_pinned_binary()
+            .is_err()
+        );
+        assert!(
+            AppleContainerSandboxConfig {
+                binary_path: padded_bin,
+                expected_sha256_hex: sha,
+            }
+            .verify_pinned_binary()
+            .is_err()
+        );
+
+        let sock = sub.join("m.sock");
+        let _listener = UnixListener::bind(&sock)?;
+        fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+        assert!(
+            MandrhRpcSandboxConfig {
+                socket_path: sym.join("s").join("m.sock"),
+                prng_reseed_verified: true,
+            }
+            .probe_socket_ready()
+            .is_err()
+        );
+        assert!(
+            MandrhRpcSandboxConfig {
+                socket_path: PathBuf::from(format!(" {}", sock.display())),
+                prng_reseed_verified: true,
+            }
+            .probe_socket_ready()
+            .is_err()
+        );
+
+        assert!(validate_cow_writeback_paths(&sym.join("s"), &["a.rs"]).is_err());
+        assert!(
+            validate_cow_writeback_paths(&PathBuf::from(format!(" {}", sub.display())), &["a.rs"])
+                .is_err()
+        );
+        assert!(validate_cow_writeback_paths(&sub.join("..").join("s"), &["a.rs"]).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
