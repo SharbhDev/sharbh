@@ -19,6 +19,7 @@ pub mod frontier;
 pub mod gateway;
 #[cfg(feature = "ed25519")]
 pub mod gateway_attestation;
+pub mod grounding;
 pub mod havo;
 pub mod hub;
 pub mod identity;
@@ -71,6 +72,7 @@ pub use frontier::*;
 pub use gateway::*;
 #[cfg(feature = "ed25519")]
 pub use gateway_attestation::*;
+pub use grounding::*;
 pub use havo::*;
 pub use hub::*;
 pub use identity::*;

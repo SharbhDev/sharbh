@@ -305,6 +305,10 @@ pub const EXT_CAP_HOST_DISCOVERY_V1: &str = "host_discovery_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for opt-in offline session usage rollups (`design/autodetect.md`).
 pub const EXT_CAP_HOST_USAGE_ROLLUP_V1: &str = "host_usage_rollup_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for reply grounding,
+/// typed presentations, condition restarts, memoized PTC replay, and `ToolWhy` (`design/grounding.md`).
+pub const EXT_CAP_GROUNDING_V1: &str = "grounding_v1";
+
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for delegated policy envelopes (`RFC-H2`).
 pub const EXT_CAP_DELEGATED_POLICY_V1: &str = "delegated_policy_v1";
 
@@ -604,6 +608,13 @@ pub mod rpc_kind {
     pub const CMD_CONFIG_EXPLAIN: u16 = crate::discovery::CMD_CONFIG_EXPLAIN;
     // Opt-in offline session usage rollup RPC (`EXT_CAP_HOST_USAGE_ROLLUP_V1`, `0x0383`).
     pub const CMD_HOST_USAGE_ROLLUP: u16 = crate::discovery::CMD_HOST_USAGE_ROLLUP;
+    // Reply grounding, typed inspector, condition restarts, memoized PTC replay, and wire view (`EXT_CAP_GROUNDING_V1`, `0x0384..=0x0389`).
+    pub const CMD_REPLY_GROUND_CHECK: u16 = crate::grounding::CMD_REPLY_GROUND_CHECK;
+    pub const CMD_AGENT_INSPECT: u16 = crate::grounding::CMD_AGENT_INSPECT;
+    pub const CMD_TURN_CONDITION_LIST: u16 = crate::grounding::CMD_TURN_CONDITION_LIST;
+    pub const CMD_TURN_RESTART_INVOKE: u16 = crate::grounding::CMD_TURN_RESTART_INVOKE;
+    pub const CMD_PTC_REPLAY_RUN: u16 = crate::grounding::CMD_PTC_REPLAY_RUN;
+    pub const CMD_SESSION_SHOW_REQUEST: u16 = crate::grounding::CMD_SESSION_SHOW_REQUEST;
     // Programmatic Tool Calling (`Code Mode`, `FF-039`, `0x0330..=0x0339`).
     pub const CMD_PTC_RUN: u16 = crate::ptc::CMD_PTC_RUN;
     pub const CMD_PTC_RESUME: u16 = crate::ptc::CMD_PTC_RESUME;
@@ -1155,6 +1166,30 @@ mod mandrh_reservation_tests {
             !(rpc_kind::DAP_RANGE_START..=rpc_kind::DAP_RANGE_END)
                 .contains(&rpc_kind::CMD_CONFIG_EXPLAIN)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ext_cap_grounding_v1_and_opcodes() -> Result<(), super::ProtoError> {
+        let encoded = super::encode_cap_ext_v2(&[super::EXT_CAP_GROUNDING_V1])?;
+        let decoded = super::decode_cap_ext_v2(&encoded)?;
+        assert_eq!(decoded, alloc::vec![alloc::string::String::from("grounding_v1")]);
+
+        let ops = [
+            rpc_kind::CMD_REPLY_GROUND_CHECK,
+            rpc_kind::CMD_AGENT_INSPECT,
+            rpc_kind::CMD_TURN_CONDITION_LIST,
+            rpc_kind::CMD_TURN_RESTART_INVOKE,
+            rpc_kind::CMD_PTC_REPLAY_RUN,
+            rpc_kind::CMD_SESSION_SHOW_REQUEST,
+        ];
+        assert_eq!(ops, [0x0384, 0x0385, 0x0386, 0x0387, 0x0388, 0x0389]);
+        for op in ops {
+            assert_ne!(op, rpc_kind::CMD_LLM_SPEND);
+            assert_ne!(op, rpc_kind::CMD_HOST_USAGE_ROLLUP);
+            assert!(!(rpc_kind::ACP_RANGE_START..=rpc_kind::ACP_RANGE_END).contains(&op));
+            assert!(!(rpc_kind::DAP_RANGE_START..=rpc_kind::DAP_RANGE_END).contains(&op));
+        }
         Ok(())
     }
 

@@ -100,6 +100,7 @@ pub use https::{HttpsRoute, PRESET_PROVIDERS, RouteProxy};
 pub use ingress::{
     CONTENT_VALUE_KEYS, MAX_TOOL_ARGS_BYTES, build_ingress_denial_ext_jcs,
     build_memory_amplification_denial_ext_jcs, canonicalize_tool_args, validate_tool_call_identity,
+    validate_tool_why_in_args,
 };
 pub use ipc::{AgentIpcClient, default_worker_sock};
 pub use keys::{KeychainCheckpointKeys, os_checkpoint_keys};

@@ -7,8 +7,10 @@ use crate::types::AgentError;
 use serde_json::Value;
 use srx_kernel::{ASSURANCE_EXT_SCHEMA_VER, AssuranceExtV1};
 use srx_policy::{
-    MAX_JSON_DEPTH, UnicodeScanMode, has_forbidden_unicode, parse_json_no_duplicate_keys,
+    LinearSecretMatcher, MAX_JSON_DEPTH, SecretMatcher, UnicodeScanMode, has_forbidden_unicode,
+    parse_json_no_duplicate_keys,
 };
+use srx_proto::{ActionRisk, MAX_TOOL_WHY_BYTES, action_risk_requires_why, validate_tool_why_syntax};
 
 /// Maximum raw JSON byte length accepted for a single tool-call argument payload (`256 KiB`).
 pub const MAX_TOOL_ARGS_BYTES: usize = 256 * 1024;
@@ -114,6 +116,57 @@ pub fn canonicalize_tool_args(raw_json: &str) -> Result<String, AgentError> {
     })
 }
 
+/// Validates the mandatory `why` justification field on mutating and exec tool calls
+/// (`design/grounding.md`, `K-INV-12`).
+///
+/// `ToolWhy` is strictly display and audit metadata; callers MUST NOT read it inside `Cedar`
+/// policy evaluation to widen permissions.
+pub fn validate_tool_why_in_args(
+    risk: ActionRisk,
+    canonical_json: &str,
+) -> Result<Option<String>, AgentError> {
+    let value = parse_json_no_duplicate_keys(canonical_json.as_bytes(), MAX_JSON_DEPTH).map_err(
+        |e| AgentError::PolicyDenied {
+            reason: format!("ToolWhy: invalid tool JSON: {e}"),
+        },
+    )?;
+    let Some(obj) = value.as_object() else {
+        return Err(AgentError::PolicyDenied {
+            reason: "ToolWhy: tool arguments must be a JSON object".to_owned(),
+        });
+    };
+    let Some(raw_why_val) = obj.get("why") else {
+        if action_risk_requires_why(risk) {
+            return Err(AgentError::PolicyDenied {
+                reason: "ToolWhy: missing required `why` justification for mutating or exec tool"
+                    .to_owned(),
+            });
+        }
+        return Ok(None);
+    };
+    let Some(raw_why) = raw_why_val.as_str() else {
+        return Err(AgentError::PolicyDenied {
+            reason: "ToolWhy: `why` must be a string".to_owned(),
+        });
+    };
+    let validated = validate_tool_why_syntax(raw_why).map_err(|e| AgentError::PolicyDenied {
+        reason: format!("ToolWhy: {e}"),
+    })?;
+    let (redacted, _) = LinearSecretMatcher::new().redact(&validated);
+    let trimmed_base = redacted.trim();
+    let mut end = trimmed_base.len().min(MAX_TOOL_WHY_BYTES);
+    while end > 0 && !trimmed_base.is_char_boundary(end) {
+        end -= 1;
+    }
+    let final_why = trimmed_base[..end].trim();
+    if final_why.is_empty() {
+        return Err(AgentError::PolicyDenied {
+            reason: "ToolWhy: `why` is empty after redaction".to_owned(),
+        });
+    }
+    Ok(Some(final_why.to_owned()))
+}
+
 /// Builds a canonical `"srx_assure_v1"` denial extension JSON object for audit recording.
 pub fn build_ingress_denial_ext_jcs() -> Result<String, AgentError> {
     AssuranceExtV1 {
@@ -198,5 +251,42 @@ mod tests {
             canonicalize_tool_args("{\"source\":\"const x = \\\"\u{202E}bad\\\";\\n\"}").is_err()
         );
         assert!(canonicalize_tool_args(r#"{"source":"bad\u0000"}"#).is_err());
+    }
+
+    #[test]
+    fn tool_why_enforced_for_mutating_and_exec_risks_and_scrubbed() {
+        assert_eq!(
+            validate_tool_why_in_args(ActionRisk::ReadOnly, r#"{"path":"a.rs"}"#).expect("ro"),
+            None
+        );
+        assert_eq!(
+            validate_tool_why_in_args(ActionRisk::NetworkRead, r#"{"url":"https://x.test"}"#)
+                .expect("net"),
+            None
+        );
+        for risk in [
+            ActionRisk::LocalReversible,
+            ActionRisk::LocalStateWrite,
+            ActionRisk::ExternalMutation,
+            ActionRisk::DestructiveOrPrivilege,
+        ] {
+            assert!(validate_tool_why_in_args(risk, r#"{"path":"a.rs"}"#).is_err());
+        }
+        assert!(validate_tool_why_in_args(ActionRisk::LocalStateWrite, r#"{"why":123}"#).is_err());
+        assert!(validate_tool_why_in_args(ActionRisk::LocalStateWrite, r#"{"why":""}"#).is_err());
+        assert!(
+            validate_tool_why_in_args(ActionRisk::LocalStateWrite, r#"{"why":"a\nb"}"#).is_err()
+        );
+        assert!(
+            validate_tool_why_in_args(ActionRisk::LocalStateWrite, r#"{"why":"bad\u202Ebidi"}"#)
+                .is_err()
+        );
+        let over = format!(r#"{{"why":"{}"}}"#, "x".repeat(MAX_TOOL_WHY_BYTES + 1));
+        assert!(validate_tool_why_in_args(ActionRisk::LocalStateWrite, &over).is_err());
+        let with_secret = r#"{"why":"fix ghp_1234567890abcdefghij1234567890123456 config"}"#;
+        let scrubbed = validate_tool_why_in_args(ActionRisk::LocalStateWrite, with_secret)
+            .expect("scrubbed ok")
+            .expect("some");
+        assert!(!scrubbed.contains("ghp_1234567890"));
     }
 }

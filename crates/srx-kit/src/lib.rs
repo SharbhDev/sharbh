@@ -82,6 +82,8 @@ pub mod eval;
 pub mod focus;
 #[cfg(feature = "kit-shell")]
 pub mod fonts;
+#[cfg(feature = "kit-ade")]
+pub mod grounding;
 pub use sutrh::hooks;
 #[cfg(all(not(target_arch = "wasm32"), feature = "kit-ade"))]
 pub mod hotexit;
@@ -108,6 +110,8 @@ pub mod palette;
 pub mod part;
 #[cfg(feature = "kit-ade")]
 pub mod plan;
+#[cfg(feature = "kit-ade")]
+pub mod presentation;
 #[cfg(feature = "kit-ade")]
 pub mod ptc_trace;
 #[cfg(feature = "kit-ade")]
@@ -172,6 +176,15 @@ pub use airgap::{
     PROXIMITY_CONTROLLER_POWER_DISCLOSURE, PROXIMITY_HOSTNAME_EXPOSURE_WARNING,
     PROXIMITY_OVERSIZE_FALLBACK_HINT, ProximityPairingSheetView, ProximitySurfaceView,
     sanitize_lane_b_display,
+};
+#[cfg(feature = "kit-ade")]
+pub use grounding::{
+    extract_grounding_candidates, sanitize_and_validate_tool_why, truncate_utf8_bytes,
+};
+#[cfg(feature = "kit-ade")]
+pub use presentation::{
+    AgentInspectorViewModel, InspectorEdgeRow, PresentationError, TurnConditionViewModel,
+    presentation_to_ref_uri, validate_presentation_span,
 };
 #[cfg(feature = "kit-ade")]
 pub use assurance::{AssuranceBannerTone, AssuranceBannerViewModel, format_assurance_banner};
