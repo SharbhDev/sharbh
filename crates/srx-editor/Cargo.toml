@@ -35,7 +35,7 @@ required-features = ["worker"]
 workspace = true
 
 [dependencies]
-granth = { path = "../../apps/granth", default-features = false }
+granth = { path = "../../apps/granth", version = "0.0.1", default-features = false }
 srx-proto = { workspace = true, default-features = false, optional = true }
 rusqlite = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

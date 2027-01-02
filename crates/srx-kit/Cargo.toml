@@ -28,7 +28,7 @@ mcp-host = []
 workspace = true
 
 [dependencies]
-sutrh = { path = "../../apps/sutrh", default-features = false }
+sutrh = { path = "../../apps/sutrh", version = "0.0.1", default-features = false }
 serde.workspace = true
 thiserror.workspace = true
 srx-proto = { workspace = true, default-features = false, optional = true }

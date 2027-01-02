@@ -56,7 +56,7 @@ ghostty-vt = []
 workspace = true
 
 [dependencies]
-shankh = { path = "../../apps/shankh" }
+shankh = { path = "../../apps/shankh", version = "0.0.1" }
 serde = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 
