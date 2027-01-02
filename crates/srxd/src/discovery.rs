@@ -1349,6 +1349,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn enabled_usage_rollup_scans_local_log_and_emits_event() -> Result<(), String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("srxd-usage-e2e-{nanos}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("state")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("ws")).map_err(|e| e.to_string())?;
+        let cfg = crate::DaemonConfig::zero_config(base.join("state"), base.join("ws"));
+        let rt = DaemonRuntime::open_with_mdm(cfg, &NoopMdm).map_err(|e| e.to_string())?;
+        let enabled_cfg = HostDiscoveryConfig {
+            allow_session_usage_scan: true,
+            ..HostDiscoveryConfig::default()
+        };
+        let state = HostDiscoveryState::init_phase0(enabled_cfg, EgressTier::AirgapLocal);
+        assert!(state.try_begin_usage_rescan(Instant::now()));
+        assert!(!state.try_begin_usage_rescan(Instant::now()));
+        let resp = state.refresh_usage_rollup_blocking();
+        assert!(resp.enabled);
+        assert!(resp.rollup_epoch > 0);
+        assert_eq!(state.current_usage_rollup().rollup_epoch, resp.rollup_epoch);
+
+        let mut rx = rt.subscribe_daemon_events(0, &[HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned()]);
+        emit_usage_rollup_event(&rt, &resp);
+        let frame =
+            rx.1.try_recv()
+                .map_err(|e| format!("expected live usage rollup event: {e}"))?;
+        assert_eq!(frame.topic, HOST_USAGE_ROLLUP_EVENT_TOPIC);
+        let payload: HostUsageRollupEventPayload =
+            serde_json::from_str(&frame.payload_json).map_err(|e| e.to_string())?;
+        assert!(payload.enabled);
+        assert_eq!(payload.rollup_epoch, resp.rollup_epoch);
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
     struct NoopMdm;
     impl srx_kernel::MdmPolicyLoader for NoopMdm {
         fn load_org_policy(&self) -> Result<Option<String>, srx_kernel::KernelError> {

@@ -9602,6 +9602,195 @@ mod opencode_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sse_v2_delivers_usage_rollup_to_operator_and_drops_for_kiosk() {
+        use srx_proto::ipc::{KIND_SERVER_HELLO, read_wire_frame, write_wire_frame};
+        use srx_proto::{ProtoVersion, RpcEnvelope, StreamSeqTracker};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("srx-gw-sse-rollup-{nanos}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700));
+        let sock = tmp.join("client.sock");
+        let mock_listener = StdUnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let pair_srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = mock_listener.accept() else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut recv_seq = StreamSeqTracker::new();
+                if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                    continue;
+                }
+                let sh = srx_proto::ServerHello {
+                    negotiated: ProtoVersion::CURRENT,
+                    daemon_nonce: [0x42; 32],
+                    requires_reconnect_mac: false,
+                    session_caps: 0,
+                };
+                let sh_env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                    ext_bytes: Vec::new(),
+                };
+                let _ = write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    srx_proto::FrameFlags::empty(),
+                    0,
+                    &sh_env,
+                    true,
+                );
+                let _ = read_wire_frame(&mut stream, true, &mut recv_seq);
+                if let Ok((_, env)) = read_wire_frame(&mut stream, false, &mut recv_seq) {
+                    let far_future = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+                        .unwrap_or(0)
+                        .saturating_add(60_000_000_000);
+                    let pairs = serde_json::json!([{
+                        "id": "p-kiosk",
+                        "surface": "tv_kiosk",
+                        "ticket_code": "kiosk-ticket",
+                        "revoked": false,
+                        "approved": true,
+                        "created_ns": 1,
+                        "expires_ns": far_future
+                    }]);
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: serde_json::to_vec(&pairs).unwrap_or_default(),
+                        ext_bytes: Vec::new(),
+                    };
+                    let _ = write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        srx_proto::FrameFlags::empty(),
+                        1,
+                        &resp,
+                        false,
+                    );
+                }
+            }
+        });
+
+        let broker = Arc::new(DaemonEventBroker::new());
+        broker.publish(DaemonEventFrame {
+            seq: 1,
+            topic: srx_proto::HOST_DISCOVERY_EVENT_TOPIC.to_owned(),
+            payload_json: r#"{"discovery_epoch":2,"probe_stage":"FullReady"}"#.to_owned(),
+        });
+        broker.publish(DaemonEventFrame {
+            seq: 2,
+            topic: srx_proto::HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned(),
+            payload_json:
+                r#"{"enabled":true,"rollup_epoch":4,"files_tracked":2,"provider_count":2}"#
+                    .to_owned(),
+        });
+        broker.publish(DaemonEventFrame {
+            seq: 3,
+            topic: "approval".to_owned(),
+            payload_json: r#"{"id":"ap-1"}"#.to_owned(),
+        });
+
+        let mut cfg = GatewayConfig::loopback(tmp.clone());
+        cfg.bearer_token = Some("admin-token".to_owned());
+        let cfg = Arc::new(cfg);
+
+        let read_stream = |token: &'static str,
+                           br: Arc<DaemonEventBroker>,
+                           c: Arc<GatewayConfig>| async move {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap_or_else(|e| panic!("bind: {e}"));
+            let addr = listener
+                .local_addr()
+                .unwrap_or_else(|e| panic!("addr: {e}"));
+            let sd = Arc::new(Notify::new());
+            let sd_srv = Arc::clone(&sd);
+            let srv = tokio::spawn(async move {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .unwrap_or_else(|e| panic!("acc: {e}"));
+                let _ = handle_sse_v2_with_keepalive(
+                    stream,
+                    c,
+                    br,
+                    sd_srv,
+                    None,
+                    Zeroizing::new(token.to_owned()),
+                    0,
+                    false,
+                    Duration::from_millis(50),
+                )
+                .await;
+            });
+            let mut client = TcpStream::connect(addr)
+                .await
+                .unwrap_or_else(|e| panic!("conn: {e}"));
+            let mut buf = vec![0u8; 4096];
+            let mut out = String::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(80), client.read(&mut buf)).await {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => out.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Ok(Err(_)) => break,
+                }
+            }
+            sd.notify_waiters();
+            let _ = srv.await;
+            out
+        };
+
+        let admin_text = read_stream("admin-token", Arc::clone(&broker), Arc::clone(&cfg)).await;
+        assert!(
+            admin_text.contains("event: host_usage_rollup.updated"),
+            "{admin_text}"
+        );
+        assert!(
+            admin_text.contains("event: host_discovery.updated"),
+            "{admin_text}"
+        );
+        assert!(admin_text.contains("event: approval"), "{admin_text}");
+
+        assert_eq!(
+            authorize_token(&cfg, "kiosk-ticket").await,
+            Some(AuthPrincipal::ReadOnlyKiosk)
+        );
+        let kiosk_text = read_stream("kiosk-ticket", Arc::clone(&broker), Arc::clone(&cfg)).await;
+        assert!(kiosk_text.contains("event: approval"), "{kiosk_text}");
+        assert!(
+            !kiosk_text.contains("event: host_usage_rollup.updated"),
+            "{kiosk_text}"
+        );
+        assert!(
+            !kiosk_text.contains("event: host_discovery.updated"),
+            "{kiosk_text}"
+        );
+
+        stop.store(true, Ordering::Release);
+        let _ = StdUnixStream::connect(&sock);
+        let _ = pair_srv.join();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn media_blob_enforces_hardened_svg_sanitizer() {
         let clean = br#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1"><polygon points="0,0 10,10 0,10"/></svg>"#;

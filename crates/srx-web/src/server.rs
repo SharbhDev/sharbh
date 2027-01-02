@@ -36297,6 +36297,209 @@ mod antigravity_workbench_tests {
 
     #[cfg(unix)]
     #[test]
+    fn host_usage_rollup_e2e_serves_mock_srxd_and_blocks_viewer_rescan() {
+        use srx_proto::{
+            EXT_CAP_HOST_DISCOVERY_V1, EXT_CAP_HOST_USAGE_ROLLUP_V1, EXT_TAG_CAP_EXT_V2,
+            ExtTlvEntry, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope, ServerHello,
+            SocketPlane, StreamSeqTracker, encode_cap_ext_v2, encode_ext_tlv, read_wire_frame,
+            write_wire_frame,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-web-rollup-e2e-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sock = dir.join("client.sock");
+        let listener = UnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        let saw_force_rescan = Arc::new(AtomicBool::new(false));
+        let saw_c = Arc::clone(&saw_force_rescan);
+
+        let mock_srxd = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut recv_seq = StreamSeqTracker::new();
+                if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                    continue;
+                }
+                let ext =
+                    encode_cap_ext_v2(&[EXT_CAP_HOST_DISCOVERY_V1, EXT_CAP_HOST_USAGE_ROLLUP_V1])
+                        .and_then(|value| {
+                            encode_ext_tlv(&[ExtTlvEntry {
+                                tag: EXT_TAG_CAP_EXT_V2,
+                                flags: 0,
+                                value,
+                            }])
+                        })
+                        .unwrap_or_default();
+                let sh = ServerHello {
+                    negotiated: ProtoVersion::CURRENT,
+                    daemon_nonce: [7u8; 32],
+                    requires_reconnect_mac: false,
+                    session_caps: 0,
+                };
+                let sh_env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                    ext_bytes: ext,
+                };
+                let _ = write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    FrameFlags::empty(),
+                    0,
+                    &sh_env,
+                    true,
+                );
+                let _ = read_wire_frame(&mut stream, true, &mut recv_seq);
+                if let Ok((_, env)) = read_wire_frame(&mut stream, false, &mut recv_seq)
+                    && env.kind == srx_proto::CMD_HOST_USAGE_ROLLUP
+                {
+                    if let Ok(req) =
+                        serde_json::from_slice::<srx_proto::HostUsageRollupReq>(&env.body_bytes)
+                        && req.force_rescan
+                    {
+                        saw_c.store(true, Ordering::SeqCst);
+                    }
+                    let body = serde_json::to_vec(&srx_proto::HostUsageRollupResp {
+                        enabled: true,
+                        rollup_epoch: 7,
+                        scan_ms: 2,
+                        files_tracked: 1,
+                        bytes_read_total: 256,
+                        symlink_skips: 0,
+                        truncated_files: 0,
+                        providers: vec![srx_proto::OfflineProviderRollupDto {
+                            provider: "google".to_owned(),
+                            source_kind: "gemini_json".to_owned(),
+                            accuracy: srx_proto::UsageAccuracy::Estimated,
+                            files_scanned: 1,
+                            lines_parsed: 2,
+                            lines_skipped: 0,
+                            input_tokens: 150,
+                            output_tokens: 60,
+                            cache_read_tokens: 20,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 13,
+                            request_count: 2,
+                            today_input_tokens: 150,
+                            today_output_tokens: 60,
+                            last_7d_input_tokens: 150,
+                            last_7d_output_tokens: 60,
+                            last_30d_input_tokens: 150,
+                            last_30d_output_tokens: 60,
+                            last_event_epoch_ms: None,
+                        }],
+                        models: Vec::new(),
+                    })
+                    .unwrap_or_default();
+                    let resp = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: body,
+                        ext_bytes: Vec::new(),
+                    };
+                    let _ = write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        1,
+                        &resp,
+                        false,
+                    );
+                }
+            }
+        });
+
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            state_dir: Some(dir.clone()),
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let now_ns = system_now_ns();
+        let (op_tok, obs_tok, kiosk_tok) = match server.auth.lock() {
+            Ok(mut auth) => (
+                auth.insert_test_operator_session(now_ns),
+                auth.insert_test_observer_session(now_ns),
+                auth.insert_test_kiosk_session(now_ns),
+            ),
+            Err(_) => panic!("auth mutex poisoned"),
+        };
+        let srv = Arc::clone(&server);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..6 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let post_status = |path: &str, tok: &str| -> u16 {
+            let mut stream = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+            let raw_req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream
+                .write_all(raw_req.as_bytes())
+                .unwrap_or_else(|e| panic!("write: {e}"));
+            let mut raw = String::new();
+            stream
+                .read_to_string(&mut raw)
+                .unwrap_or_else(|e| panic!("read: {e}"));
+            raw.lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0)
+        };
+
+        let (op_get, _, op_body) =
+            http_get(addr, "/api/v1/daemon/host-discovery/usage", Some(&op_tok));
+        assert_eq!(op_get, 200);
+        assert!(op_body.contains("gemini_json"), "{op_body}");
+        assert!(op_body.contains("\"enabled\":true"), "{op_body}");
+
+        assert_eq!(
+            post_status("/api/v1/daemon/host-discovery/usage/rescan", &op_tok),
+            200
+        );
+        assert!(saw_force_rescan.load(Ordering::SeqCst));
+
+        let (obs_get, _, obs_body) =
+            http_get(addr, "/api/v1/daemon/host-discovery/usage", Some(&obs_tok));
+        assert_eq!(obs_get, 200);
+        assert!(obs_body.contains("gemini_json"), "{obs_body}");
+        assert_eq!(
+            post_status("/api/v1/daemon/host-discovery/usage/rescan", &obs_tok),
+            403
+        );
+
+        let (kiosk_get, _, _) = http_get(
+            addr,
+            "/api/v1/daemon/host-discovery/usage",
+            Some(&kiosk_tok),
+        );
+        assert_eq!(kiosk_get, 403);
+        assert_eq!(
+            post_status("/api/v1/daemon/host-discovery/usage/rescan", &kiosk_tok),
+            403
+        );
+
+        let _ = handle.join();
+        let _ = mock_srxd.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn workspace_post_and_follow_sse_work_with_mock_srxd() {
         use srx_proto::{
             CapFlags, ClientHello, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope,
