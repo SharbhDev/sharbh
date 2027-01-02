@@ -451,17 +451,21 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
         os_prefers_dark,
         ..ResolveInput::default()
     };
-    let resolved_ref = srx_icons::community::resolve_ref(ResolveInput {
-        cli_theme: cli_theme.as_deref(),
-        env_srx_theme: env_theme.as_deref(),
-        explicit_cvd_safe: cvd_safe.then_some(true),
-        os_prefers_dark,
-        ..ResolveInput::default()
-    });
+    // Only the native window reads the polarity pin. Other builds do not resolve it.
+    #[cfg(feature = "gpui-native")]
+    let theme_polarity_pinned = {
+        let resolved_ref = srx_icons::community::resolve_ref(ResolveInput {
+            cli_theme: cli_theme.as_deref(),
+            env_srx_theme: env_theme.as_deref(),
+            explicit_cvd_safe: cvd_safe.then_some(true),
+            os_prefers_dark,
+            ..ResolveInput::default()
+        });
+        !resolved_ref.auto_polarity
+    };
     let resolved = ThemeResolver::resolve(resolve_input);
     let theme_id = resolved.selection.id;
     let resolved_cvd_safe = resolved.selection.cvd_safe;
-    let theme_polarity_pinned = !resolved_ref.auto_polarity;
 
     let (requested_profile, requested_level_pct, backdrop_mode, surface_cfg) =
         resolve_fidelity_and_backdrop(
