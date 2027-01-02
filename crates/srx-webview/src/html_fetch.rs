@@ -195,16 +195,59 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, WebviewErr
         extract_url_origin(location)?;
         return Ok(location.to_owned());
     }
+    // RFC 3986 section 5.2.2: merge a relative reference with the base path and query.
     let origin = extract_url_origin(base)?;
-    if location.starts_with('/') {
-        return Ok(format!("{origin}{location}"));
-    }
-    let base_path = url_path_and_query(base)?;
-    let dir = match base_path.rsplit_once('/') {
-        Some((prefix, _)) => prefix,
-        None => "",
+    let base_path_and_query = url_path_and_query(base)?;
+    let (base_path, base_query) = match base_path_and_query.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (base_path_and_query.as_str(), None),
     };
-    Ok(format!("{origin}{dir}/{location}"))
+    let (reference, fragment) = match location.split_once('#') {
+        Some((reference, fragment)) => (reference, Some(fragment)),
+        None => (location, None),
+    };
+    let (ref_path, ref_query) = match reference.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (reference, None),
+    };
+    let (path, query) = if ref_path.is_empty() {
+        (base_path.to_owned(), ref_query.or(base_query))
+    } else if ref_path.starts_with('/') {
+        (remove_dot_segments(ref_path), ref_query)
+    } else {
+        let dir = base_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        (remove_dot_segments(&format!("{dir}/{ref_path}")), ref_query)
+    };
+    let mut resolved = format!("{origin}{path}");
+    if let Some(query) = query {
+        resolved.push('?');
+        resolved.push_str(query);
+    }
+    if let Some(fragment) = fragment {
+        resolved.push('#');
+        resolved.push_str(fragment);
+    }
+    Ok(resolved)
+}
+
+/// Applies RFC 3986 section 5.2.4 `remove_dot_segments` to a path that starts with `/`.
+fn remove_dot_segments(path: &str) -> String {
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    let last = segments.len().saturating_sub(1);
+    let mut out: Vec<&str> = Vec::with_capacity(segments.len());
+    for (idx, segment) in segments.iter().enumerate() {
+        match *segment {
+            "." => {}
+            ".." => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+        if idx == last && matches!(*segment, "." | "..") {
+            out.push("");
+        }
+    }
+    format!("/{}", out.join("/"))
 }
 
 fn require_html_origin(router: &OriginTierRouter, url: &str) -> Result<(), WebviewError> {
@@ -673,6 +716,66 @@ mod tests {
     #[test]
     fn resolve_redirect_rejects_control_chars() {
         assert!(resolve_redirect_url("https://docs.example.com/", "/x\u{202E}").is_err());
+    }
+
+    #[test]
+    fn resolve_redirect_merges_relative_references_per_rfc3986() {
+        for (base, location, want) in [
+            (
+                "https://docs.example.com/guide/list",
+                "?page=2",
+                "https://docs.example.com/guide/list?page=2",
+            ),
+            (
+                "https://docs.example.com/guide/list?old=1",
+                "#top",
+                "https://docs.example.com/guide/list?old=1#top",
+            ),
+            (
+                "https://docs.example.com/login?next=/guide/intro",
+                "welcome",
+                "https://docs.example.com/welcome",
+            ),
+            (
+                "https://docs.example.com/x/y",
+                "../z",
+                "https://docs.example.com/z",
+            ),
+            (
+                "https://docs.example.com/a/b/c",
+                "./d?q=1",
+                "https://docs.example.com/a/b/d?q=1",
+            ),
+            (
+                "https://docs.example.com/a/b/c",
+                "..",
+                "https://docs.example.com/a/",
+            ),
+            (
+                "https://docs.example.com/a",
+                "../../x",
+                "https://docs.example.com/x",
+            ),
+            (
+                "https://docs.example.com/p",
+                "/a/./b/../c",
+                "https://docs.example.com/a/c",
+            ),
+            (
+                "https://docs.example.com/guide/intro",
+                "leaf",
+                "https://docs.example.com/guide/leaf",
+            ),
+            (
+                "https://docs.example.com/guide/intro",
+                "/next",
+                "https://docs.example.com/next",
+            ),
+        ] {
+            let got = resolve_redirect_url(base, location)
+                .unwrap_or_else(|e| panic!("{base} + {location}: {e}"));
+            assert_eq!(got, want, "{base} + {location}");
+        }
     }
 
     #[test]

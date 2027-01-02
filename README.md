@@ -643,6 +643,10 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (ADR-0056).
 * [design/catalog.md](./design/catalog.md) — Five-site feature and design audit and modular apps showcase (draft).
 * [design/verdict.md](./design/verdict.md) — Consolidated 5-stage review report for modular headless application engines.
+* [design/grounding.md](./design/grounding.md) — Reply grounding, typed presentations, condition restarts, and mandatory tool why (draft).
+* [design/html.md](./design/html.md) — First-party agent HTML engine, license-clean CSS subset, and Cedar inv-19c (ADR-0057).
+* [design/orca.md](./design/orca.md) — Clean-room Orca surface, worktree lifecycle, and workflow parity.
+* [design/recast.md](./design/recast.md) — Clean-room open-source walkthrough and pure-Rust rewrite workflow (/recast).
 * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.
 * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.
 * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.
