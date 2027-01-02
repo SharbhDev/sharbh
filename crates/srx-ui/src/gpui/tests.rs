@@ -20509,3 +20509,144 @@ fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+
+#[test]
+fn zed_phase51_matching_bracket_and_word_occurrence_highlights()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::gpui::code::{
+        active_occurrence_needle, compute_matching_bracket_pair_bytes,
+        line_bracket_highlight_ranges, line_word_occurrence_ranges,
+    };
+
+    let dir = std::env::temp_dir().join(format!("srx-zed-p51-hl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    let src = "fn demo() {\n    let alpha_val = 1;\n    let alpha_val_two = alpha_val + 2;\n}\n";
+    std::fs::write(dir.join("src/main.rs"), src)?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/main.rs")?;
+
+    // Caret directly on `{` (line 0, col 10) matches closing `}` on line 3.
+    view.click_editor_canvas(0, 10, 1, false, false)?;
+    let doc = view.workspace.active_doc.as_ref().ok_or("missing doc")?;
+    let pair = compute_matching_bracket_pair_bytes(doc);
+    let open_off = src.find('{').ok_or("missing open")? as u64;
+    let close_off = src.find('}').ok_or("missing close")? as u64;
+    assert_eq!(pair, Some((open_off, close_off)));
+    assert_eq!(
+        line_bracket_highlight_ranges(0, "fn demo() {", pair),
+        vec![10..11]
+    );
+
+    // Caret immediately after `}` (line 3, col 1) matches opening `{`.
+    view.click_editor_canvas(3, 1, 1, false, false)?;
+    let doc = view.workspace.active_doc.as_ref().ok_or("missing doc")?;
+    assert_eq!(
+        compute_matching_bracket_pair_bytes(doc),
+        Some((close_off, open_off))
+    );
+
+    // Caret inside `alpha_val` matches whole word only, excluding `alpha_val_two`.
+    view.click_editor_canvas(1, 10, 1, false, false)?;
+    let doc = view.workspace.active_doc.as_ref().ok_or("missing doc")?;
+    let needle = active_occurrence_needle(doc).ok_or("missing needle")?;
+    assert_eq!(needle, "alpha_val");
+    assert_eq!(
+        line_word_occurrence_ranges("    let alpha_val_two = alpha_val + 2;", &needle),
+        vec![24..33]
+    );
+
+    // Multi-line selection yields no occurrence needle.
+    view.click_editor_canvas(0, 0, 1, false, false)?;
+    view.click_editor_canvas(1, 5, 1, true, false)?;
+    let doc = view.workspace.active_doc.as_ref().ok_or("missing doc")?;
+    assert_eq!(active_occurrence_needle(doc), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn zed_phase51_inline_git_hunk_diff_preview_and_toggle()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-zed-p51-hunk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    let base = "line1\nold_line\nline3\n";
+    let modified = "line1\nnew_line\nline3\n";
+    std::fs::write(dir.join("src/demo.rs"), modified)?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/demo.rs")?;
+    {
+        let mut buf = crate::ide::IdeBufferSession::new("src/demo.rs", modified);
+        buf.update_quick_diff(base);
+        view.shell
+            .ide_mut()
+            .buffers
+            .insert("src/demo.rs".to_owned(), buf);
+    }
+
+    // Clicking gutter line 2 opens preview with exact deleted/added lines.
+    assert!(view.toggle_inline_hunk_diff(Some(2))?);
+    let preview = view
+        .inline_hunk_preview
+        .as_ref()
+        .ok_or("missing hunk preview")?;
+    assert_eq!(preview.anchor_line_1based, 2);
+    assert_eq!(preview.deleted_lines, vec!["old_line"]);
+    assert_eq!(preview.added_lines, vec!["new_line"]);
+
+    // Second toggle on same hunk closes it.
+    assert!(!view.toggle_inline_hunk_diff(Some(2))?);
+    assert!(view.inline_hunk_preview.is_none());
+
+    // Palette action opens at cursor line and Escape dismisses it.
+    view.click_editor_canvas(1, 0, 1, false, false)?;
+    view.execute_palette_action("editor: toggle hunk diff")?;
+    assert!(view.inline_hunk_preview.is_some());
+    assert!(view.handle_key_input_full("escape", None, false, false, false, false));
+    assert!(view.inline_hunk_preview.is_none());
+
+    // TV kiosk allows read-only preview while blocking revert.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/demo.rs")?;
+    {
+        let mut kbuf = crate::ide::IdeBufferSession::new("src/demo.rs", modified);
+        kbuf.update_quick_diff(base);
+        kiosk
+            .shell
+            .ide_mut()
+            .buffers
+            .insert("src/demo.rs".to_owned(), kbuf);
+    }
+    assert!(kiosk.toggle_inline_hunk_diff(Some(2))?);
+    assert!(kiosk.inline_hunk_preview.is_some());
+    assert_eq!(
+        kiosk.execute_palette_action("editor: revert git hunk"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

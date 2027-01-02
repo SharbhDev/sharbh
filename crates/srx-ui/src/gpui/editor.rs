@@ -3220,6 +3220,48 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    /// Toggles the inline git hunk diff preview banner at `line_1based` (or the active cursor line).
+    pub fn toggle_inline_hunk_diff(&mut self, line_1based: Option<usize>) -> Result<bool, SurfaceError> {
+        let Some((rel_path, target_line, current_text)) =
+            self.workspace.active_doc.as_ref().map(|d| {
+                let text = d
+                    .buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .unwrap_or_default();
+                let line = line_1based.unwrap_or_else(|| d.cursor_line.saturating_add(1));
+                (d.rel_path.clone(), line, text)
+            })
+        else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let preview = self
+            .shell
+            .ide()
+            .buffers
+            .get(&rel_path)
+            .and_then(|b| b.hunk_preview_at_line(&rel_path, &current_text, target_line));
+        let Some(preview) = preview else {
+            self.inline_hunk_preview = None;
+            self.status_message = "No git hunk at this line.".to_owned();
+            return Ok(false);
+        };
+        let anchor = preview.anchor_line_1based;
+        if self
+            .inline_hunk_preview
+            .as_ref()
+            .is_some_and(|p| p.rel_path == preview.rel_path && p.anchor_line_1based == anchor)
+        {
+            self.inline_hunk_preview = None;
+            self.status_message = "Closed inline git hunk diff.".to_owned();
+            return Ok(false);
+        }
+        self.inline_hunk_preview = Some(preview);
+        self.status_message = format!("Opened inline git hunk diff at line {anchor}.");
+        Ok(true)
+    }
+
     /// Adjusts the Zed buffer font size by `delta` points, clamped to `8..=36`.
     pub fn adjust_zed_font_size(&mut self, delta: i16) -> Result<u16, SurfaceError> {
         let next = (i32::from(self.zed_delta.settings.buffer_font_size) + i32::from(delta))

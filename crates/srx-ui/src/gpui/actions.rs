@@ -182,6 +182,7 @@ impl SharbhDesktopView {
             ("Git: Next Hunk", "F7", "git-branch"),
             ("Git: Previous Hunk", "Shift+F7", "git-branch"),
             ("Git: Revert Hunk at Cursor", "Git", "history"),
+            ("Editor: Toggle Hunk Diff", "Git", "git-branch"),
             ("History: Record Local Snapshot", "History", "history"),
             ("History: Restore Previous Snapshot", "History", "history"),
             ("Diff: Toggle Multi-File Review", "Diff", "layers"),
@@ -1139,6 +1140,10 @@ impl SharbhDesktopView {
             }
             "Git: Revert Hunk at Cursor" => {
                 let res = self.execute_palette_action("editor: revert git hunk");
+                self.apply_action_status(res);
+            }
+            "Editor: Toggle Hunk Diff" => {
+                let res = self.execute_palette_action("editor: toggle hunk diff");
                 self.apply_action_status(res);
             }
             "History: Record Local Snapshot" => {
@@ -6518,6 +6523,10 @@ impl SharbhDesktopView {
             }
             "editor: revert git hunk" => {
                 self.revert_git_hunk_at_cursor()?;
+                self.inline_hunk_preview = None;
+            }
+            "editor: toggle hunk diff" => {
+                let _ = self.toggle_inline_hunk_diff(None)?;
             }
             "history: record snapshot" => {
                 let _ = self.record_local_history_snapshot(None)?;

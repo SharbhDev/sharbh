@@ -207,6 +207,17 @@ pub enum QuickDiffMark {
     Deleted,
 }
 
+/// Bounded, sanitized inline diff preview for a single git hunk (`editor: toggle hunk diff`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineHunkPreview {
+    pub rel_path: String,
+    pub anchor_line_1based: u32,
+    pub old_start: u32,
+    pub new_start: u32,
+    pub deleted_lines: Vec<String>,
+    pub added_lines: Vec<String>,
+}
+
 /// Gutter marker map computed from `HEAD` vs working-tree text via `srx_editor::compute_line_diff`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuickDiffGutter {
@@ -863,6 +874,51 @@ impl IdeBufferSession {
     /// Returns the base (`HEAD`) snapshot text used for Quick Diff calculations.
     pub fn base_snapshot(&self) -> &str {
         &self.base_snapshot
+    }
+
+    /// Returns a bounded, sanitized inline diff preview for the hunk covering `line_1based`.
+    pub fn hunk_preview_at_line(
+        &self,
+        rel_path: &str,
+        current_text: &str,
+        line_1based: usize,
+    ) -> Option<InlineHunkPreview> {
+        let report = compute_line_diff(&self.base_snapshot, current_text);
+        let target = u32::try_from(line_1based).unwrap_or(u32::MAX);
+        let hunk = report.hunks.iter().find(|h| {
+            if h.new_count == 0 {
+                h.new_start.max(1) == target || h.new_start == target
+            } else {
+                target >= h.new_start && target < h.new_start.saturating_add(h.new_count)
+            }
+        })?;
+        let sanitize = |raw: &str| -> String {
+            raw.chars()
+                .filter(|c| !c.is_control() && !srx_proto::is_invisible_format(*c))
+                .take(256)
+                .collect()
+        };
+        let mut deleted_lines = Vec::new();
+        let mut added_lines = Vec::new();
+        for line in &hunk.lines {
+            match line.op {
+                DiffOp::Delete if deleted_lines.len() < 24 => {
+                    deleted_lines.push(sanitize(&line.text));
+                }
+                DiffOp::Insert if added_lines.len() < 24 => {
+                    added_lines.push(sanitize(&line.text));
+                }
+                _ => {}
+            }
+        }
+        Some(InlineHunkPreview {
+            rel_path: rel_path.to_owned(),
+            anchor_line_1based: hunk.new_start.max(1),
+            old_start: hunk.old_start,
+            new_start: hunk.new_start,
+            deleted_lines,
+            added_lines,
+        })
     }
 
     /// Reverts the single diff hunk covering `line_1based` back to `base_snapshot`.

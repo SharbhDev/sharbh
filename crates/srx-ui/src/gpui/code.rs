@@ -249,6 +249,129 @@ pub(crate) fn line_find_match_ranges(
     out
 }
 
+/// Returns `(anchor_byte, matched_byte)` for the bracket at or immediately before the primary caret.
+pub(crate) fn compute_matching_bracket_pair_bytes(
+    doc: &crate::workspace::EditorDocument,
+) -> Option<(u64, u64)> {
+    let sel = doc.cursors.selections.get(doc.cursors.primary)?;
+    if !sel.is_empty() {
+        return None;
+    }
+    let pos = doc.buffer.char_to_byte(sel.head).ok()?;
+    if let Some(matched) = srx_editor::find_matching_bracket(&doc.buffer, pos) {
+        return Some((pos.0, matched.0));
+    }
+    if pos.0 > 0 {
+        let prev = srx_editor::ByteOffset(pos.0 - 1);
+        if let Some(matched) = srx_editor::find_matching_bracket(&doc.buffer, prev) {
+            return Some((prev.0, matched.0));
+        }
+    }
+    None
+}
+
+/// Returns sorted single-character UTF-8 byte ranges inside `line_text` for `pair`.
+pub(crate) fn line_bracket_highlight_ranges(
+    line_byte_start: u64,
+    line_text: &str,
+    pair: Option<(u64, u64)>,
+) -> Vec<Range<usize>> {
+    let Some((a, m)) = pair else {
+        return Vec::new();
+    };
+    let line_end = line_byte_start.saturating_add(line_text.len() as u64);
+    let mut out = Vec::new();
+    for off in [a, m] {
+        if off >= line_byte_start && off < line_end {
+            let s = (off - line_byte_start) as usize;
+            if line_text.is_char_boundary(s)
+                && let Some(ch) = line_text[s..].chars().next()
+            {
+                out.push(s..(s + ch.len_utf8()));
+            }
+        }
+    }
+    out.sort_by_key(|r| (r.start, r.end));
+    out.dedup();
+    out
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Returns the identifier needle (`2..=64` chars) under the primary caret or single-word selection.
+pub(crate) fn active_occurrence_needle(doc: &crate::workspace::EditorDocument) -> Option<String> {
+    let sel = doc.cursors.selections.get(doc.cursors.primary)?;
+    let candidate = if !sel.is_empty() {
+        let (start, end) = sel.ordered();
+        let sb = doc.buffer.char_to_byte(start).ok()?;
+        let eb = doc.buffer.char_to_byte(end).ok()?;
+        doc.buffer.slice_utf8(sb..eb).ok()?
+    } else {
+        let range = doc.buffer.line_byte_range(doc.cursor_line as u64)?;
+        let line = doc.buffer.slice_utf8(range).ok()?;
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let chars: Vec<char> = trimmed.chars().collect();
+        if chars.is_empty() {
+            return None;
+        }
+        let col = doc.cursor_col.min(chars.len());
+        let anchor = if col < chars.len() && is_ident_char(chars[col]) {
+            col
+        } else if col > 0 && is_ident_char(chars[col - 1]) {
+            col - 1
+        } else {
+            return None;
+        };
+        let mut s = anchor;
+        while s > 0 && is_ident_char(chars[s - 1]) {
+            s -= 1;
+        }
+        let mut e = anchor + 1;
+        while e < chars.len() && is_ident_char(chars[e]) {
+            e += 1;
+        }
+        chars[s..e].iter().collect()
+    };
+    let len = candidate.chars().count();
+    if !(2..=64).contains(&len)
+        || candidate.contains('\n')
+        || candidate.contains('\r')
+        || !candidate.chars().all(is_ident_char)
+        || !candidate.chars().any(|c| c.is_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+/// Returns up to `128` whole-word byte ranges matching `needle` inside `line_text`.
+pub(crate) fn line_word_occurrence_ranges(line_text: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() || line_text.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (idx, _) in line_text.match_indices(needle) {
+        if out.len() >= 128 {
+            break;
+        }
+        let end = idx + needle.len();
+        let prev_ok = line_text[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c));
+        let next_ok = line_text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
+        if prev_ok && next_ok {
+            out.push(idx..end);
+        }
+    }
+    out
+}
+
 /// Summary row for the interactive visual minimap strip.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MinimapBucket {
@@ -1879,6 +2002,8 @@ pub fn render_code_pane(
                     let rel_path = doc.rel_path.clone();
                     let cursor_line = doc.cursor_line;
                     let active_cursor_lines = doc.active_cursor_lines();
+                    let bracket_pair = compute_matching_bracket_pair_bytes(doc);
+                    let occurrence_needle = active_occurrence_needle(doc);
                     let row_kiosk = this.shell.is_kiosk_tv();
                     let code_colors = this.active_sublime_code_colors();
                     let code_fg = code_colors.map_or(chrome.fg_primary, |(fg, _)| fg);
@@ -2096,6 +2221,28 @@ pub fn render_code_pane(
                             .and_then(|r| doc.buffer.byte_to_char(r.start).ok())
                             .map_or(0, |c| c.0);
                         let line_byte_start = line_byte_range.as_ref().map_or(0, |r| r.start.0);
+                        let occ_ranges = occurrence_needle
+                            .as_deref()
+                            .map(|needle| line_word_occurrence_ranges(&text, needle))
+                            .unwrap_or_default();
+                        let occ_bg = hsla8(srx_icons::theme::Rgba8 {
+                            r: chrome.accent_primary.r,
+                            g: chrome.accent_primary.g,
+                            b: chrome.accent_primary.b,
+                            a: 36,
+                        });
+                        let highlights =
+                            overlay_selection_highlights(highlights, &occ_ranges, occ_bg);
+                        let bracket_ranges =
+                            line_bracket_highlight_ranges(line_byte_start, &text, bracket_pair);
+                        let bracket_bg = hsla8(srx_icons::theme::Rgba8 {
+                            r: chrome.accent_primary.r,
+                            g: chrome.accent_primary.g,
+                            b: chrome.accent_primary.b,
+                            a: 96,
+                        });
+                        let highlights =
+                            overlay_selection_highlights(highlights, &bracket_ranges, bracket_bg);
                         let find_ranges =
                             line_find_match_ranges(line_byte_start, &text, &doc.search_matches);
                         let find_bg = hsla8(srx_icons::theme::Rgba8 {
@@ -2281,8 +2428,24 @@ pub fn render_code_pane(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("code-qd-{line_no}")))
                                         .w(px(10.0))
                                         .text_color(rgba8(qd_color))
+                                        .when(qd_mark.is_some(), |el| {
+                                            el.cursor_pointer()
+                                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res = this
+                                                        .toggle_inline_hunk_diff(Some(line_no))
+                                                        .map(|_| ());
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                        })
                                         .child(qd_glyph),
                                 )
                                 .child(
@@ -3492,6 +3655,105 @@ pub fn render_code_pane(
                 .child(find_bar)
                 .child(edit_bar)
                 .child(inline_assistant_bar)
+                .when_some(
+                    view.inline_hunk_preview
+                        .as_ref()
+                        .filter(|p| p.rel_path == doc.rel_path)
+                        .cloned(),
+                    |el, hunk| {
+                        let mut card = div()
+                            .id("code-inline-hunk-diff")
+                            .debug_selector(|| "code-inline-hunk-diff".to_owned())
+                            .flex()
+                            .flex_col()
+                            .mx_3()
+                            .my_1()
+                            .p_2()
+                            .gap_1()
+                            .rounded(px(6.0))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8(chrome.border_subtle))
+                            .font_family(mono.clone())
+                            .text_xs()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgba8(chrome.fg_secondary))
+                                            .child(format!(
+                                                "Git Hunk · L{}",
+                                                hunk.anchor_line_1based
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .when(!kiosk, |row| {
+                                                row.child(
+                                                    div()
+                                                        .id("code-hunk-revert-btn")
+                                                        .px_2()
+                                                        .py(px(1.0))
+                                                        .rounded(px(chip_r))
+                                                        .bg(rgba8(chrome.bg_canvas))
+                                                        .text_color(rgba8(chrome.status_warn))
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            let res = this.execute_palette_action(
+                                                                "editor: revert git hunk",
+                                                            );
+                                                            this.apply_action_status(res);
+                                                            cx.notify();
+                                                        }))
+                                                        .child("Revert Hunk"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .id("code-hunk-close-btn")
+                                                    .px_1()
+                                                    .rounded(px(chip_r))
+                                                    .text_color(rgba8(chrome.fg_muted))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.inline_hunk_preview = None;
+                                                        this.status_message =
+                                                            "Closed inline git hunk diff."
+                                                                .to_owned();
+                                                        cx.notify();
+                                                    }))
+                                                    .child("×"),
+                                            ),
+                                    ),
+                            );
+                        for line in hunk.deleted_lines {
+                            card = card.child(
+                                div()
+                                    .text_color(rgba8(chrome.status_fail))
+                                    .child(format!("- {line}")),
+                            );
+                        }
+                        for line in hunk.added_lines {
+                            card = card.child(
+                                div()
+                                    .text_color(rgba8(chrome.status_pass))
+                                    .child(format!("+ {line}")),
+                            );
+                        }
+                        el.child(card)
+                    },
+                )
                 .when(show_ide_overlay, |el| {
                     el.child(view.render_ide_overlay_bar(cx))
                 })

@@ -313,6 +313,18 @@ impl SharbhDesktopView {
             }
         }
 
+        if !self.palette_open
+            && lower_key == "escape"
+            && !ctrl
+            && !platform
+            && !alt
+            && self.inline_hunk_preview.is_some()
+        {
+            self.inline_hunk_preview = None;
+            self.status_message = "Closed inline git hunk diff.".to_owned();
+            return true;
+        }
+
         // Modal overlays own keyboard input until dismissed with Escape.
         if self.palette_open {
             match lower_key.as_str() {
