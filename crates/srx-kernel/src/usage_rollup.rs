@@ -618,15 +618,21 @@ impl FileRollupCursor {
 
         let (input, output, cache_read, reasoning) =
             if let Some(last) = info.get("last_token_usage").filter(|u| u.is_object()) {
+                // A repeated event with the same cumulative totals reports no new request.
+                let repeat = total_obj.is_some() && total_obj == self.codex_prev_total;
                 if let Some(tot) = total_obj {
                     self.codex_prev_total = Some(tot);
                 }
-                (
-                    json_u64(last, "input_tokens"),
-                    json_u64(last, "output_tokens"),
-                    json_u64(last, "cached_input_tokens"),
-                    json_u64(last, "reasoning_output_tokens"),
-                )
+                if repeat {
+                    (0, 0, 0, 0)
+                } else {
+                    (
+                        json_u64(last, "input_tokens"),
+                        json_u64(last, "output_tokens"),
+                        json_u64(last, "cached_input_tokens"),
+                        json_u64(last, "reasoning_output_tokens"),
+                    )
+                }
             } else if let Some(tot) = total_obj {
                 let prev = self.codex_prev_total.unwrap_or((0, 0, 0, 0));
                 let delta = (
@@ -1281,6 +1287,41 @@ mod tests {
         let serialized = serde_json::to_string(&resp).unwrap_or_default();
         assert!(!serialized.contains(secret));
         assert!(resp.validate_bounds().is_ok());
+    }
+
+    #[test]
+    fn codex_repeated_token_count_with_same_totals_counts_once() {
+        let now_ms = parse_rfc3339_epoch_ms("2027-01-02T12:00:00Z").unwrap_or(0);
+        let fs = FakeUsageFs::new("/home/u", now_ms);
+
+        // The third `token_count` event repeats the second one with the same totals.
+        let codex_log = concat!(
+            "{\"timestamp\":\"2027-01-02T09:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\"}}\n",
+            "{\"timestamp\":\"2027-01-02T09:00:05Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":300,\"output_tokens\":60,\"cached_input_tokens\":100,\"reasoning_output_tokens\":25},\"total_token_usage\":{\"input_tokens\":300,\"output_tokens\":60,\"cached_input_tokens\":100,\"reasoning_output_tokens\":25}}}}\n",
+            "{\"timestamp\":\"2027-01-02T09:00:15Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":150,\"output_tokens\":50,\"cached_input_tokens\":50,\"reasoning_output_tokens\":15},\"total_token_usage\":{\"input_tokens\":450,\"output_tokens\":110,\"cached_input_tokens\":150,\"reasoning_output_tokens\":40}}}}\n",
+            "{\"timestamp\":\"2027-01-02T09:00:16Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":150,\"output_tokens\":50,\"cached_input_tokens\":50,\"reasoning_output_tokens\":15},\"total_token_usage\":{\"input_tokens\":450,\"output_tokens\":110,\"cached_input_tokens\":150,\"reasoning_output_tokens\":40}}}}\n",
+        );
+        fs.put_file(
+            "/home/u/.codex/sessions/2027/01/02/rollout.jsonl",
+            codex_log,
+        );
+
+        let mut state = OfflineUsageRollupState::new();
+        let resp = state.scan_incremental(&fs, &opted_in_cfg());
+        let openai = resp.providers.iter().find(|p| p.provider == "openai");
+        assert!(openai.is_some());
+        if let Some(o) = openai {
+            assert_eq!(
+                (
+                    o.input_tokens,
+                    o.output_tokens,
+                    o.cache_read_tokens,
+                    o.reasoning_tokens,
+                    o.request_count
+                ),
+                (450, 110, 150, 40, 2)
+            );
+        }
     }
 
     #[test]
