@@ -23,7 +23,7 @@ use srx_proto::rpc_kind::{
     CMD_WORKER_LOAD,
 };
 use srx_proto::{LlmDiagLevel, LlmDiagSink, StreamSeqTracker, is_invisible_or_control};
-use srx_sandbox::MappedWeightFile;
+use srx_sandbox_sys::MappedWeightFile;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};

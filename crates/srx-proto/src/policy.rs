@@ -177,6 +177,27 @@ pub struct DeclassificationReceipt {
     pub signature: [u8; 64],
 }
 
+/// Computes canonical SHA-256 signing bytes for a [`DeclassificationReceipt`].
+#[must_use]
+pub fn canonical_declassification_bytes(receipt: &DeclassificationReceipt) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"srx.declass.v1");
+    hasher.update(receipt.receipt_id);
+    hasher.update(receipt.source_digest.0);
+    hasher.update((receipt.destination_scope.len() as u64).to_le_bytes());
+    hasher.update(receipt.destination_scope.as_bytes());
+    hasher.update([receipt.action_risk as u8]);
+    hasher.update((receipt.approved_by.len() as u64).to_le_bytes());
+    hasher.update(receipt.approved_by.as_bytes());
+    hasher.update(receipt.expires_ns.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
 /// Signed per-session override allowing `DarkFactory` paired with `SandboxTier 3`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

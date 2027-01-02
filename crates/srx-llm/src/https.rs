@@ -6,8 +6,128 @@
 
 use crate::http::HyperLocalClient;
 use crate::{EngineKind, LlmError, WireProtocol};
-use srx_proto::{EgressTier, SessionId};
-use srx_sandbox::{PinnedAllowRule, ProxyConfig, ProxyMode, parse_broker_secret_ref};
+use serde::Serialize;
+use srx_proto::{EgressTier, SessionId, is_invisible_or_control};
+
+const MAX_BROKER_REF_BYTES: usize = 512;
+const KEYCHAIN_SECRET_PREFIXES: &[&str] = &[
+    "SRX-RK1-",
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "Bearer ",
+    "sk-ant-",
+    "sk-proj-",
+    "sk-",
+    "sk_live_",
+    "rk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AKIA",
+    "ASIA",
+    "hf_",
+    "AIzaSy",
+    "xoxb-",
+    "xoxp-",
+    "glpat-",
+    "whsec_",
+    "srx_gw_",
+    "srx_hub_",
+    "srx_zen_",
+    "srx_go_",
+    "-----BEGIN ",
+];
+
+#[derive(Clone, Copy, Serialize)]
+enum ProxyModeWire {
+    ScopedReverseProxy,
+}
+
+#[derive(Serialize)]
+struct PinnedAllowRuleWire {
+    scheme: String,
+    host: String,
+    path_prefix: String,
+    credential_slot: String,
+    account_handle_header: Option<String>,
+    require_cedar_permit: bool,
+    max_redirects: u8,
+}
+
+#[derive(Serialize)]
+struct ProxyConfigWire {
+    session_id: SessionId,
+    mode: ProxyModeWire,
+    egress_tier: EgressTier,
+    allowlist: Vec<PinnedAllowRuleWire>,
+    deny_private_ranges: bool,
+    max_body_bytes: u64,
+}
+
+fn validate_broker_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.starts_with('-')
+        && !seg.contains("..")
+        && !seg.chars().any(|c| {
+            c.is_whitespace()
+                || is_invisible_or_control(c)
+                || matches!(
+                    c,
+                    ';' | '|'
+                        | '&'
+                        | '$'
+                        | '`'
+                        | '<'
+                        | '>'
+                        | '\\'
+                        | '\''
+                        | '"'
+                        | '?'
+                        | '#'
+                        | '%'
+                        | '*'
+                        | '!'
+                        | '('
+                        | ')'
+                        | '{'
+                        | '}'
+                )
+        })
+}
+
+fn validate_keychain_secret_ref(raw: &str) -> Result<(), LlmError> {
+    let refused = || invalid("credential must be a keychain://service/account reference");
+    if raw.is_empty() || raw.len() > MAX_BROKER_REF_BYTES {
+        return Err(refused());
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || is_invisible_or_control(c))
+    {
+        return Err(refused());
+    }
+    if KEYCHAIN_SECRET_PREFIXES
+        .iter()
+        .any(|prefix| raw.contains(prefix))
+    {
+        return Err(refused());
+    }
+    let rest = raw.strip_prefix("keychain://").ok_or_else(refused)?;
+    let mut parts = rest.split('/');
+    let (Some(service), Some(account), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(refused());
+    };
+    if !validate_broker_segment(service) || !validate_broker_segment(account) {
+        return Err(refused());
+    }
+    Ok(())
+}
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -256,12 +376,7 @@ impl HttpsRoute {
 
     /// Names the broker secret that `srx-proxy` injects. Raw secrets are refused.
     pub fn with_credential(mut self, reference: &str) -> Result<Self, LlmError> {
-        let refused = || invalid("credential must be a keychain://service/account reference");
-        // The spawned proxy has a keychain resolver only.
-        if !reference.starts_with("keychain://") {
-            return Err(refused());
-        }
-        parse_broker_secret_ref(reference).map_err(|_| refused())?;
+        validate_keychain_secret_ref(reference)?;
         self.credential_ref = Some(reference.to_owned());
         Ok(self)
     }
@@ -332,11 +447,11 @@ impl HttpsRoute {
                 "egress tier AirgapLocal blocks remote providers; select a wider tier",
             ));
         }
-        let proxy = ProxyConfig {
+        let proxy = ProxyConfigWire {
             session_id: session,
-            mode: ProxyMode::ScopedReverseProxy,
+            mode: ProxyModeWire::ScopedReverseProxy,
             egress_tier: self.egress,
-            allowlist: vec![PinnedAllowRule {
+            allowlist: vec![PinnedAllowRuleWire {
                 scheme: "https".to_owned(),
                 host: self.host.clone(),
                 path_prefix: self.path.clone(),
@@ -667,6 +782,40 @@ mod tests {
             crate::serve_cloud_route("gpt-5", Some("evil.example"), EgressTier::InternetRelay)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_config_wire_matches_srx_sandbox_schema_and_validates_keychain_refs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let route = HttpsRoute::preset("openai")?.with_egress(EgressTier::InternetRelay);
+        let raw = route.proxy_config_json(SessionId([7u8; 16]))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)?;
+        let parsed: srx_sandbox::ProxyConfig = serde_json::from_value(val["proxy"].clone())?;
+        assert_eq!(parsed.session_id, SessionId([7u8; 16]));
+        assert_eq!(parsed.mode, srx_sandbox::ProxyMode::ScopedReverseProxy);
+        assert_eq!(parsed.egress_tier, EgressTier::InternetRelay);
+        assert_eq!(parsed.allowlist.len(), 1);
+        assert_eq!(parsed.allowlist[0].host, "api.openai.com");
+        assert!(parsed.deny_private_ranges);
+
+        assert!(validate_keychain_secret_ref("keychain://sharbh/openai").is_ok());
+        for bad in [
+            "",
+            "aws://us-east-1/key",
+            "op://vault/item/field",
+            "keychain://only-service",
+            "keychain://svc/acc/extra",
+            "keychain://../acc",
+            "keychain://svc/sk-secret123",
+            "keychain://svc/acc;id",
+            "keychain://svc/acc\u{202E}",
+        ] {
+            assert!(
+                validate_keychain_secret_ref(bad).is_err(),
+                "expected reject for {bad:?}"
+            );
+        }
         Ok(())
     }
 

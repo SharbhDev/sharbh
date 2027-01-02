@@ -1596,7 +1596,7 @@ impl IncrementalDecoder {
 pub fn recommended_working_set_mib() -> u32 {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(total_bytes) = srx_sandbox::total_memory_bytes() {
+        if let Ok(total_bytes) = srx_sys::total_memory_bytes() {
             let two_thirds = total_bytes.saturating_mul(2) / 3;
             let mib = two_thirds / (1024 * 1024);
             return u32::try_from(mib.max(1_024)).unwrap_or(u32::MAX);

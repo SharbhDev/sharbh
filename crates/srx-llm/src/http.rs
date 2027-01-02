@@ -1254,7 +1254,7 @@ fn b64url_encode(data: &[u8]) -> String {
 
 fn sign_loopback_receipt(seed: &[u8; 32], body: &[u8], scope: &str) -> Result<String, LlmError> {
     use ed25519_dalek::{Signer, SigningKey};
-    use srx_policy::{
+    use srx_proto::{
         ActionRisk, ContentDigest, DeclassificationReceipt, canonical_declassification_bytes,
     };
 
