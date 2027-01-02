@@ -1960,6 +1960,28 @@ impl DaemonRuntime {
                     let _ = db.mark_session_inbox_delivered(sid, inbox_id);
                 }
             }
+            let input_tokens = u64::try_from(turn_prompt.len().div_ceil(4).max(1)).unwrap_or(1);
+            let output_tokens = u64::try_from(assistant_text.len().div_ceil(4).max(1)).unwrap_or(1);
+            let is_local_model = model_id == "local-default"
+                || model_id == "sharbh-local-default"
+                || model_id.starts_with("local-");
+            let estimated_usd_micros = if is_local_model {
+                0
+            } else {
+                input_tokens.saturating_add(output_tokens).saturating_mul(2)
+            };
+            let _ = db.record_local_usage_event(&srx_store::LocalUsageEventRecord {
+                event_id: uuid::Uuid::now_v7(),
+                source_tool: "opencode".to_owned(),
+                session_key: req.session_id.clone(),
+                model_id: model_id.clone(),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens: 0,
+                estimated_usd_micros,
+                redacted_summary: format!("turn:{asst_turn}"),
+                recorded_ns: now_ns.saturating_add(1),
+            });
         }
 
         self.append_oc_audit(

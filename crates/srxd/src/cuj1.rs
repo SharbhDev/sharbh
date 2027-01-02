@@ -1072,17 +1072,24 @@ fn probe_loopback_engine() -> Option<(String, u16, String)> {
     None
 }
 
-fn llm_endpoint(state_dir: &Path, offline_mode: bool) -> Option<(String, u16, String)> {
-    if let Some(endpoint) = llm_endpoint_from_env() {
-        return Some(endpoint);
+fn is_explicit_cloud_model_id(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() || trimmed == LOCAL_DEFAULT_MODEL_ID || trimmed == "local-default" {
+        return false;
     }
-    if let Some(endpoint) = llm_endpoint_from_state(state_dir) {
-        return Some(endpoint);
-    }
-    if offline_mode {
-        return probe_loopback_engine();
-    }
-    None
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        infer_provider_from_model_id(trimmed),
+        Some("anthropic" | "openai" | "gemini" | "huggingface")
+    ) || lower.starts_with("openrouter/")
+}
+
+fn should_try_cloud_before_saved_local(
+    offline_mode: bool,
+    state_dir: &Path,
+    model_id: &str,
+) -> bool {
+    !offline_mode && (is_explicit_cloud_model_id(model_id) || saved_mode_is_cloud(state_dir))
 }
 
 fn empty_laptop_guidance() -> String {
@@ -1103,6 +1110,17 @@ fn saved_mode_is_offline(state_dir: &Path) -> bool {
     body.lines().any(|line| {
         let trimmed = line.trim();
         trimmed == "mode = \"offline\"" || trimmed == "mode=\"offline\""
+    })
+}
+
+fn saved_mode_is_cloud(state_dir: &Path) -> bool {
+    let path = state_dir.join("onboarding-mode.toml");
+    let Ok(body) = read_utf8_capped(&path, MAX_CUJ1_SMALL_FILE_BYTES, "onboarding mode") else {
+        return false;
+    };
+    body.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "mode = \"cloud\"" || trimmed == "mode=\"cloud\""
     })
 }
 
@@ -3063,12 +3081,18 @@ impl DaemonRuntime {
             || user_config_egress_is_airgap(None);
         let mut cloud_proxy = None;
         let mut cloud_account_id: Option<[u8; 16]> = None;
-        let (host, port, protocol) = if let Some(endpoint) =
-            llm_endpoint(&self.config.state_dir, offline_mode)
-        {
+        let (host, port, protocol) = if let Some(endpoint) = llm_endpoint_from_env() {
             endpoint
-        } else if !offline_mode {
-            if let Some(cred) = read_cloud_credential_for_turn(self, session_id, model_id, true) {
+        } else {
+            let try_cloud_first =
+                should_try_cloud_before_saved_local(offline_mode, &self.config.state_dir, model_id);
+            let saved_local = llm_endpoint_from_state(&self.config.state_dir);
+            let cloud_cred_first = if try_cloud_first {
+                read_cloud_credential_for_turn(self, session_id, model_id, true)
+            } else {
+                None
+            };
+            if let Some(cred) = cloud_cred_first {
                 match spawn_cloud_proxy(&self.config.state_dir, &cred) {
                     Ok(guard) => {
                         let endpoint = ("127.0.0.1".to_owned(), guard.port, guard.protocol.clone());
@@ -3088,6 +3112,59 @@ impl DaemonRuntime {
                         });
                     }
                 }
+            } else if try_cloud_first
+                && is_explicit_cloud_model_id(model_id)
+                && saved_local.is_some()
+            {
+                let _ = write_flag(&dir.join("model-error"), "no_cloud_credential");
+                let _ = write_flag(&dir.join("bucket"), "failed");
+                return Ok(Cuj1TurnOutput {
+                    assistant_text: format!(
+                        "Cloud model '{model_id}' has no cloud credential, and a saved local endpoint exists in llm-endpoint.toml. Run `srx auth login` to use the cloud route, or run `srx models clear` to remove the saved local endpoint."
+                    ),
+                    streamed_live: false,
+                    ttft_ms: 0,
+                    resolved_model: None,
+                    steers_ingested: Vec::new(),
+                });
+            } else if let Some(endpoint) = saved_local {
+                endpoint
+            } else if !offline_mode {
+                if let Some(cred) = read_cloud_credential_for_turn(self, session_id, model_id, true)
+                {
+                    match spawn_cloud_proxy(&self.config.state_dir, &cred) {
+                        Ok(guard) => {
+                            let endpoint =
+                                ("127.0.0.1".to_owned(), guard.port, guard.protocol.clone());
+                            cloud_account_id = cred.account_id;
+                            cloud_proxy = Some(guard);
+                            endpoint
+                        }
+                        Err(err) => {
+                            let _ = write_flag(&dir.join("model-error"), "proxy_start_failed");
+                            let _ = write_flag(&dir.join("bucket"), "failed");
+                            return Ok(Cuj1TurnOutput {
+                                assistant_text: format!("Cloud API proxy failed to start: {err}"),
+                                streamed_live: false,
+                                ttft_ms: 0,
+                                resolved_model: None,
+                                steers_ingested: Vec::new(),
+                            });
+                        }
+                    }
+                } else if let Some(endpoint) = probe_loopback_engine() {
+                    endpoint
+                } else {
+                    let _ = write_flag(&dir.join("model-error"), "no_endpoint");
+                    let _ = write_flag(&dir.join("bucket"), "failed");
+                    return Ok(Cuj1TurnOutput {
+                        assistant_text: empty_laptop_guidance(),
+                        streamed_live: false,
+                        ttft_ms: 0,
+                        resolved_model: None,
+                        steers_ingested: Vec::new(),
+                    });
+                }
             } else if let Some(endpoint) = probe_loopback_engine() {
                 endpoint
             } else {
@@ -3101,16 +3178,6 @@ impl DaemonRuntime {
                     steers_ingested: Vec::new(),
                 });
             }
-        } else {
-            let _ = write_flag(&dir.join("model-error"), "no_endpoint");
-            let _ = write_flag(&dir.join("bucket"), "failed");
-            return Ok(Cuj1TurnOutput {
-                assistant_text: empty_laptop_guidance(),
-                streamed_live: false,
-                ttft_ms: 0,
-                resolved_model: None,
-                steers_ingested: Vec::new(),
-            });
         };
 
         // Resolve the internal default model to a model the local engine serves.
@@ -8558,5 +8625,56 @@ mod tests {
 
         drop(rt2);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cloud_model_and_cloud_mode_prefer_cloud_over_saved_local_endpoint() {
+        let dir = std::env::temp_dir().join(format!("srxd-cuj1-cloud-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        fs::write(
+            dir.join("llm-endpoint.toml"),
+            "host = \"127.0.0.1\"\nport = 11434\nprotocol = \"openai\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write endpoint: {e}"));
+
+        assert!(super::is_explicit_cloud_model_id("claude-sonnet-4"));
+        assert!(super::is_explicit_cloud_model_id("gpt-4.1"));
+        assert!(super::is_explicit_cloud_model_id("openrouter/deepseek/r1"));
+        assert!(!super::is_explicit_cloud_model_id("qwen2.5-coder:14b"));
+        assert!(!super::is_explicit_cloud_model_id("local-default"));
+        assert!(!super::is_explicit_cloud_model_id("sharbh-local-default"));
+
+        assert!(!super::saved_mode_is_cloud(&dir));
+        assert!(super::should_try_cloud_before_saved_local(
+            false,
+            &dir,
+            "claude-sonnet-4"
+        ));
+        assert!(!super::should_try_cloud_before_saved_local(
+            true,
+            &dir,
+            "claude-sonnet-4"
+        ));
+        assert!(!super::should_try_cloud_before_saved_local(
+            false,
+            &dir,
+            "qwen2.5-coder:14b"
+        ));
+
+        fs::write(dir.join("onboarding-mode.toml"), "mode = \"cloud\"\n")
+            .unwrap_or_else(|e| panic!("write mode: {e}"));
+        assert!(super::saved_mode_is_cloud(&dir));
+        assert!(super::should_try_cloud_before_saved_local(
+            false,
+            &dir,
+            "local-default"
+        ));
+        assert!(!super::should_try_cloud_before_saved_local(
+            true,
+            &dir,
+            "local-default"
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

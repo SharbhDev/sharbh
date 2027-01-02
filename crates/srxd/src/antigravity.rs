@@ -2683,7 +2683,14 @@ impl DaemonRuntime {
 
     /// Handles `CMD_USAGE_SUMMARY` (`0x006D`).
     pub fn handle_usage_summary(&self) -> Result<UsageSummaryResp, DaemonError> {
-        let (active_sessions, active_schedules, prompt_tokens, completion_tokens, total_usd_micros) = {
+        let (
+            active_sessions,
+            active_schedules,
+            prompt_tokens,
+            completion_tokens,
+            total_usd_micros,
+            usage_model,
+        ) = {
             let db = self
                 .kernel_db
                 .lock()
@@ -2700,11 +2707,23 @@ impl DaemonRuntime {
             let mut in_tok = 0u64;
             let mut out_tok = 0u64;
             let mut usd = 0u64;
+            let mut top_model: Option<(u64, String)> = None;
             if let Ok(totals) = db.query_local_usage_totals() {
                 for row in totals {
                     in_tok = in_tok.saturating_add(row.input_tokens);
                     out_tok = out_tok.saturating_add(row.output_tokens);
                     usd = usd.saturating_add(row.estimated_usd_micros);
+                    if !row.model_id.is_empty()
+                        && row.model_id != "local-default"
+                        && row.model_id != "sharbh-local-default"
+                    {
+                        let replace = top_model
+                            .as_ref()
+                            .is_none_or(|(best_count, _)| row.event_count >= *best_count);
+                        if replace {
+                            top_model = Some((row.event_count, row.model_id));
+                        }
+                    }
                 }
             }
             (
@@ -2713,6 +2732,7 @@ impl DaemonRuntime {
                 in_tok,
                 out_tok,
                 usd,
+                top_model.map(|(_, m)| m),
             )
         };
         let settings_model = self
@@ -2720,8 +2740,8 @@ impl DaemonRuntime {
             .lock()
             .ok()
             .map(|s| s.active_model.clone())
-            .filter(|m| !m.is_empty() && m != "local-default");
-        let active_model = settings_model.unwrap_or_else(|| {
+            .filter(|m| !m.is_empty() && m != "local-default" && m != "sharbh-local-default");
+        let active_model = settings_model.or(usage_model).unwrap_or_else(|| {
             self.llm_config
                 .lock()
                 .ok()
@@ -6213,6 +6233,65 @@ mod tests {
             ));
         }
 
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn usage_summary_counts_recorded_turn_tokens_model_and_chat_sessions() -> Result<(), DaemonError>
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("srxd-usage-summary-{nanos}"));
+        let state_dir = base.join("state");
+        let ws_dir = base.join("ws");
+        std::fs::create_dir_all(&state_dir).map_err(|e| DaemonError::Store(e.to_string()))?;
+        std::fs::create_dir_all(&ws_dir).map_err(|e| DaemonError::Store(e.to_string()))?;
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state_dir, ws_dir))?;
+        let sid = *uuid::Uuid::now_v7().as_bytes();
+        {
+            let db = rt
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.create_chat_session(
+                sid,
+                None,
+                "/repo",
+                "usage test",
+                "Build",
+                &format!("{:?}", rt.axes.autonomy),
+                &format!("{:?}", rt.axes.sandbox),
+                &format!("{:?}", rt.axes.egress),
+                100,
+            )
+            .map_err(|e| DaemonError::Store(e.to_string()))?;
+            db.record_local_usage_event(&srx_store::LocalUsageEventRecord {
+                event_id: uuid::Uuid::now_v7(),
+                source_tool: "opencode".to_owned(),
+                session_key: uuid::Uuid::from_bytes(sid).to_string(),
+                model_id: "qwen2.5-coder:14b".to_owned(),
+                input_tokens: 12,
+                output_tokens: 34,
+                cache_read_tokens: 0,
+                estimated_usd_micros: 92,
+                redacted_summary: "turn:1".to_owned(),
+                recorded_ns: 101,
+            })
+            .map_err(|e| DaemonError::Store(e.to_string()))?;
+        }
+
+        let summary = rt.handle_usage_summary()?;
+        assert_eq!(summary.active_sessions, 1);
+        assert_eq!(summary.prompt_tokens, 12);
+        assert_eq!(summary.completion_tokens, 34);
+        assert_eq!(summary.total_usd_micros, 92);
+        assert_eq!(summary.active_model, "qwen2.5-coder:14b");
+
+        drop(rt);
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
