@@ -260,12 +260,23 @@ async fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    srxd::log_daemon_event(
+        &state_dir,
+        &format!(
+            "srxd start version={} state={}",
+            env!("CARGO_PKG_VERSION"),
+            redact_home(&state_dir)
+        ),
+    );
+
     #[cfg(any(unix, windows))]
     {
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let sig_notify = Arc::clone(&shutdown);
+        let sig_state_dir = state_dir.clone();
         tokio::spawn(async move {
             stop_signal().await;
+            srxd::log_daemon_event(&sig_state_dir, "srxd stop reason=signal");
             sig_notify.notify_waiters();
         });
         if let Err(err) = srxd::server::serve_daemon(Arc::clone(&runtime), shutdown).await {
@@ -300,6 +311,22 @@ async fn stop_signal() {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
     }
+}
+
+/// Replaces a leading `$HOME` in `path` with `<HOME>`, the token the project uses elsewhere
+/// (`srx diag`, opencode export). A path outside `$HOME` returns unchanged.
+fn redact_home(path: &Path) -> String {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        let rest = rest.display().to_string();
+        if rest.is_empty() {
+            return "<HOME>".to_owned();
+        }
+        return format!("<HOME>/{rest}");
+    }
+    path.display().to_string()
 }
 
 /// Writes one scrubbed fault line to `state_dir/srxd.log`.

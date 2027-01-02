@@ -42,6 +42,19 @@ pub const WORKER_ID_LLAMA_SERVER: WorkerId = WorkerId(uuid::Uuid::from_bytes(
 /// Deterministic worker identifier for the `srx-llm serve` router child.
 pub const WORKER_ID_LLM_SERVE: WorkerId =
     WorkerId(uuid::Uuid::from_bytes(srx_proto::WORKER_ID_LLM_SERVE_BYTES));
+
+/// Returns the fixed log name of a worker. The name never comes from a client.
+fn worker_label(wid: &WorkerId) -> &'static str {
+    if *wid == WORKER_ID_LLM_LOCAL {
+        "srx-llm-local"
+    } else if *wid == WORKER_ID_LLAMA_SERVER {
+        "srx-llama-server"
+    } else if *wid == WORKER_ID_LLM_SERVE {
+        "srx-llm-serve"
+    } else {
+        "worker"
+    }
+}
 /// Deterministic `WorkerId` for `srx-blob --mode iroh-private` (`ADR-0016`).
 pub const WORKER_ID_BLOB_IROH: WorkerId =
     WorkerId(uuid::Uuid::from_bytes(srx_proto::WORKER_ID_BLOB_IROH_BYTES));
@@ -638,6 +651,7 @@ impl RunDirs {
 struct Supervisor {
     kernel_db: Arc<Mutex<KernelStore>>,
     audit_db: Arc<Mutex<AuditStore>>,
+    state_dir: PathBuf,
     run_dirs: RunDirs,
     worker_sock: PathBuf,
     axes: SecurityAxes,
@@ -687,6 +701,7 @@ async fn run_supervisor(
     let mut sup = Supervisor {
         kernel_db: init.kernel_db,
         audit_db: init.audit_db,
+        state_dir: init.state_dir,
         run_dirs,
         worker_sock: init.worker_sock,
         axes: init.axes,
@@ -959,6 +974,17 @@ impl Supervisor {
         }
     }
 
+    /// Appends one timestamped event line to the daemon log.
+    fn log_event(&self, message: &str) {
+        crate::log_daemon_event(&self.state_dir, message);
+    }
+
+    /// Records a started worker and logs its start. The name comes from a fixed list.
+    fn track_child(&mut self, wid: WorkerId, handle: ChildProcessHandle) {
+        self.log_event(&format!("worker {} started", worker_label(&wid)));
+        self.children.insert(wid, handle);
+    }
+
     fn reap_exited_children(&mut self) {
         let mut exited: Vec<(WorkerId, i32)> = Vec::new();
         for (&wid, handle) in &mut self.children {
@@ -967,6 +993,7 @@ impl Supervisor {
             }
         }
         for (wid, code) in exited {
+            self.log_event(&format!("worker {} exited code={code}", worker_label(&wid)));
             self.children.remove(&wid);
             if wid == WORKER_ID_LLM_SERVE {
                 self.llm_serve_spawn.0.store(0, Ordering::Release);
@@ -1191,7 +1218,7 @@ impl Supervisor {
             .map_err(|e| format!("spawn srx-llm serve failed: {e}"))?;
         let pid = handle.pid;
         self.reap_or_kill_existing(WORKER_ID_LLM_SERVE);
-        self.children.insert(WORKER_ID_LLM_SERVE, handle);
+        self.track_child(WORKER_ID_LLM_SERVE, handle);
         Ok(pid)
     }
 
@@ -1284,7 +1311,7 @@ impl Supervisor {
         let stdin = handle.take_stdin();
         let stdout = handle.take_stdout();
         let stderr = handle.take_stderr();
-        self.children.insert(WORKER_ID_LLM_LOCAL, handle);
+        self.track_child(WORKER_ID_LLM_LOCAL, handle);
 
         if let Some(mut err_pipe) = stderr {
             std::thread::spawn(move || {
@@ -1591,7 +1618,7 @@ impl Supervisor {
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            self.children.insert(WORKER_ID_LLAMA_SERVER, handle);
+            self.track_child(WORKER_ID_LLAMA_SERVER, handle);
             Ok(SpawnLlamaResp {
                 endpoint_url: None,
                 uds_path: uds_path_out,
@@ -1615,7 +1642,7 @@ impl Supervisor {
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            self.children.insert(WORKER_ID_LLAMA_SERVER, handle);
+            self.track_child(WORKER_ID_LLAMA_SERVER, handle);
             Ok(SpawnLlamaResp {
                 endpoint_url,
                 uds_path: None,

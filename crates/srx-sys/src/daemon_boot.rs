@@ -4,7 +4,7 @@ use crate::{AdvisoryFileLock, FileLock, SysError};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default maximum size of `srxd.log` before rotation (`4 MiB`).
 pub const MAX_DAEMON_LOG_BYTES: u64 = 4 * 1024 * 1024;
@@ -400,8 +400,17 @@ impl RotatingPrivateLog {
             Some(f) => sanitize_log_line(&f(line)),
             None => sanitize_log_line(line),
         };
+        // One clock read per line. A clock that fails, or a time before the Unix epoch, writes
+        // the line without a timestamp. The log write never fails because of the clock.
+        let stamped = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(since) => format!(
+                "{} {cleaned}",
+                crate::timezone::format_rfc3339_utc(since.as_secs())
+            ),
+            Err(_) => cleaned,
+        };
         let mut file = crate::fs::open_private_lock_file(&self.path, "daemon log")?;
-        writeln!(file, "{cleaned}")
+        writeln!(file, "{stamped}")
             .map_err(|e| SysError::Io(format!("write log {}: {e}", self.path.display())))?;
         Ok(())
     }
@@ -539,6 +548,24 @@ mod tests {
             },
         );
         assert_eq!(out.ok(), Some(DaemonBootOutcome::Started));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_line_prefixes_an_rfc3339_utc_timestamp() {
+        let dir = temp_dir("stamp");
+        let log = RotatingPrivateLog::new(dir.join("srxd.log"), 4096, 2);
+        assert!(log.append_line("srxd ready", None).is_ok());
+        let body = fs::read_to_string(log.path()).unwrap_or_default();
+        let line = body.lines().next().unwrap_or_default();
+        // Shape: YYYY-MM-DDTHH:MM:SSZ<space>message.
+        let (ts, msg) = line.split_once(' ').unwrap_or_default();
+        assert_eq!(ts.len(), 20, "timestamp width: {line:?}");
+        assert!(ts.ends_with('Z'), "timestamp ends with Z: {line:?}");
+        assert_eq!(&ts[4..5], "-");
+        assert_eq!(&ts[10..11], "T");
+        assert_eq!(&ts[13..14], ":");
+        assert_eq!(msg, "srxd ready");
         let _ = fs::remove_dir_all(&dir);
     }
 

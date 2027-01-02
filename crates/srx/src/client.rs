@@ -902,6 +902,41 @@ fn watch_srxd_boot(
     }
 }
 
+/// Removes a leading `srxd.log` timestamp of exactly the format `YYYY-MM-DDTHH:MM:SSZ` and the
+/// one space after it. A line with no such prefix (an older `srxd` wrote it, or the file predates
+/// this change) returns unchanged. This keeps the fault match a strict `starts_with`, so a line
+/// that only holds the words in the middle never counts as a reason.
+#[cfg(unix)]
+fn strip_log_timestamp(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    if bytes.len() < 21 {
+        return line;
+    }
+    let digit = |i: usize| bytes[i].is_ascii_digit();
+    let shape = digit(0)
+        && digit(1)
+        && digit(2)
+        && digit(3)
+        && bytes[4] == b'-'
+        && digit(5)
+        && digit(6)
+        && bytes[7] == b'-'
+        && digit(8)
+        && digit(9)
+        && bytes[10] == b'T'
+        && digit(11)
+        && digit(12)
+        && bytes[13] == b':'
+        && digit(14)
+        && digit(15)
+        && bytes[16] == b':'
+        && digit(17)
+        && digit(18)
+        && bytes[19] == b'Z'
+        && bytes[20] == b' ';
+    if shape { &line[21..] } else { line }
+}
+
 /// Reads the newest fault line that the current `srxd` run wrote to `state_dir/srxd.log`.
 ///
 /// Reads only the bytes after `from_offset`, the log length recorded before the spawn, so a
@@ -924,6 +959,7 @@ fn read_srxd_log_tail(state_dir: &Path, from_offset: u64) -> Option<String> {
         .rev()
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        .map(strip_log_timestamp)
         .find(|line| {
             line.starts_with("srxd boot failed: ") || line.starts_with("srxd serve failed: ")
         })
@@ -975,6 +1011,57 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_srxd_log_tail_handles_timestamped_and_plain_lines() {
+        let dir = std::env::temp_dir().join(format!("srx-cli-logts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let log = dir.join("srxd.log");
+        let reason = "srxd boot failed: storage fault: file is not a database";
+
+        // A timestamped fault line: the reason comes back without the timestamp, as today.
+        std::fs::write(
+            &log,
+            format!(
+                "2027-01-02T03:04:05Z srxd start version=0.0.1 state=<HOME>/.srx\n2027-01-02T03:04:06Z {reason}\n"
+            ),
+        )
+        .unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir, 0).as_deref(), Some(reason));
+
+        // A line from an older srxd, with no timestamp, still works.
+        std::fs::write(&log, format!("{reason}\n")).unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir, 0).as_deref(), Some(reason));
+
+        // A line that only holds the words in the middle is not a reason.
+        std::fs::write(
+            &log,
+            "2027-01-02T03:04:07Z client refused reason=version srxd boot failed: not real\n",
+        )
+        .unwrap_or_else(|e| panic!("write log: {e}"));
+        assert_eq!(read_srxd_log_tail(&dir, 0), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strip_log_timestamp_only_removes_an_exact_prefix() {
+        assert_eq!(
+            strip_log_timestamp("2027-01-02T03:04:05Z srxd ready"),
+            "srxd ready"
+        );
+        // No timestamp: unchanged.
+        assert_eq!(strip_log_timestamp("srxd ready"), "srxd ready");
+        // Wrong shape (missing Z, wrong separators): unchanged.
+        assert_eq!(
+            strip_log_timestamp("2027-01-02 03:04:05 srxd ready"),
+            "2027-01-02 03:04:05 srxd ready"
+        );
+        assert_eq!(strip_log_timestamp("short"), "short");
     }
 
     #[test]

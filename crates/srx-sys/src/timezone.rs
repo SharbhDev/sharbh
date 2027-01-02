@@ -408,9 +408,32 @@ fn civil_from_unix_days(days: i64) -> (i32, u32, u32) {
     ((y + i64::from(m <= 2)) as i32, m as u32, d as u32)
 }
 
+/// Formats non-negative Unix `secs` as RFC 3339 UTC, such as `2027-01-02T03:04:05Z`.
+///
+/// The output is one fixed format that the project already uses for timestamps. The caller
+/// passes seconds since the Unix epoch. A value before the epoch is not valid here.
+pub fn format_rfc3339_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    let second = (rem % 60) as u32;
+    let (year, month, day) = civil_from_unix_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_rfc3339_utc_matches_known_instants() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_000_000_000), "2001-09-09T01:46:40Z");
+        assert_eq!(format_rfc3339_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+        // One full day, one hour, one minute, one second past the epoch.
+        assert_eq!(format_rfc3339_utc(90_061), "1970-01-02T01:01:01Z");
+    }
 
     // Transition rules from real tzdata footers.
     const LA: &str = "PST8PDT,M3.2.0,M11.1.0";
