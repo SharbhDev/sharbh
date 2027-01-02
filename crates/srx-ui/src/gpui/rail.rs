@@ -5,7 +5,9 @@ use crate::gpui::tokens::{
     morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette_opacity, rgba8,
     surface_divider_ref, surface_pane_border_ref,
 };
-use crate::gpui::widgets::SrxTextInput;
+use crate::gpui::widgets::{
+    ControlStyle, SrxTextInput, render_alert_banner_div, render_empty_state_card_div,
+};
 use crate::gpui_app::{ActivityBarView, ExplorerInlineOp, InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use gpui::{
@@ -13,12 +15,86 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
     px, uniform_list,
 };
+use srx_kit::{AlertBannerModel, EmptyStateCardModel, ToastSeverity, sanitize_presenter_text};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 const MAX_TREE_ROWS: usize = crate::workspace::MAX_WORKSPACE_FILES;
 const MAX_FLAT_FILTER_ROWS: usize = 512;
+const MAX_RAIL_WORKTREES: usize = 32;
+const MAX_RAIL_SCM_FILES: usize = 64;
+const MAX_RAIL_DEBUG_ITEMS: usize = 64;
+const MAX_RAIL_TEST_CASES: usize = 64;
+const MAX_RAIL_LABEL_CHARS: usize = 128;
+const MAX_RAIL_TEXT_CHARS: usize = 256;
+const MAX_RAIL_ERROR_CHARS: usize = 512;
+
+pub(crate) fn sanitize_rail_inline(raw: &str, max_chars: usize, fallback: &str) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return fallback.to_owned();
+    }
+    if trimmed.chars().count() > max_chars {
+        let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) fn build_rail_explorer_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        80,
+        ToastSeverity::Info,
+        "No folder open",
+        "Open a folder via Cmd+K.",
+    )
+}
+
+pub(crate) fn build_rail_scm_clean_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        81,
+        ToastSeverity::Pass,
+        "Working tree clean",
+        "No staged or unstaged changes.",
+    )
+}
+
+pub(crate) fn build_rail_scm_error_banner(err: &str) -> AlertBannerModel {
+    AlertBannerModel::new(
+        82,
+        ToastSeverity::Fail,
+        "Source Control error",
+        sanitize_rail_inline(
+            err,
+            MAX_RAIL_ERROR_CHARS,
+            "Failed to read repository status.",
+        ),
+    )
+}
+
+pub(crate) fn build_rail_extensions_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        83,
+        ToastSeverity::Info,
+        "No WASI extensions installed",
+        "Select Manage to browse or install WASI extensions.",
+    )
+}
+
+pub(crate) fn build_rail_testing_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        84,
+        ToastSeverity::Info,
+        "No test cases discovered",
+        "Run tests or refresh to discover test cases.",
+    )
+}
 
 fn render_rail_session_search(
     view: &SharbhDesktopView,
@@ -304,6 +380,7 @@ pub fn render_rail(
     let chrome = spec.chrome();
     let border = surface_divider_ref(theme_id, chrome);
     let intent = view.shell.active_effect_intent();
+    let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
     let row_r = chip_r.min(6.0);
     let dm = view.effective_density_metrics();
@@ -313,6 +390,8 @@ pub fn render_rail(
     let section_gap = dm.section_gap_px as f32;
     let live = view.shell.live_state();
     let kiosk = view.shell.is_kiosk_tv();
+    let widget_style =
+        ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
     let selected_wt = view.selected_worktree.clone();
     let active_rel = view
         .workspace
@@ -371,10 +450,13 @@ pub fn render_rail(
                         .child("Main Repo"),
                 ),
         );
-        for wt in &live.worktrees {
+        for wt in live.worktrees.iter().take(MAX_RAIL_WORKTREES) {
             let wt_id = wt.id.clone();
             let wt_status_id = wt.id.clone();
             let wt_term_id = wt.id.clone();
+            let wt_slug_display = sanitize_rail_inline(&wt.slug, MAX_RAIL_LABEL_CHARS, "worktree");
+            let wt_branch_display =
+                sanitize_rail_inline(&wt.branch, MAX_RAIL_LABEL_CHARS, "detached");
             let next_state = SharbhDesktopView::next_worktree_card_state(wt.card_state);
             let is_sel = selected_wt.as_deref() == Some(wt.id.as_str());
             let term_count = live
@@ -434,13 +516,13 @@ pub fn render_rail(
                                             .text_xs()
                                             .when(is_sel, |el| el.font_weight(FontWeight::MEDIUM))
                                             .text_color(rgba8(chrome.fg_primary))
-                                            .child(wt.slug.clone()),
+                                            .child(wt_slug_display),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgba8(chrome.fg_muted))
-                                            .child(wt.branch.clone()),
+                                            .child(wt_branch_display),
                                     ),
                             ),
                     )
@@ -531,6 +613,19 @@ pub fn render_rail(
                     ),
             );
         }
+        if live.worktrees.len() > MAX_RAIL_WORKTREES {
+            wt_list = wt_list.child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!(
+                        "... {} more worktree(s)",
+                        live.worktrees.len().saturating_sub(MAX_RAIL_WORKTREES)
+                    )),
+            );
+        }
     }
 
     let mut filters = div().flex().flex_row().flex_wrap().gap_1().px_1();
@@ -593,14 +688,11 @@ pub fn render_rail(
 
     let mut file_list = div().flex().flex_col().gap_1();
     if rows.is_empty() {
-        file_list = file_list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("Open a folder via Cmd+K"),
-        );
+        file_list = file_list.child(render_empty_state_card_div(
+            "rail-explorer-empty",
+            &build_rail_explorer_empty_card(),
+            &widget_style,
+        ));
     } else {
         let row_count = rows.len();
         let rows_for_list = Rc::clone(&rows);
@@ -689,7 +781,11 @@ pub fn render_rail(
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgba8(p_chrome.fg_secondary))
-                                            .child(row.name.clone()),
+                                            .child(sanitize_rail_inline(
+                                                &row.name,
+                                                MAX_RAIL_LABEL_CHARS,
+                                                "dir",
+                                            )),
                                     )
                                     .when(!kiosk && is_selected, |el| {
                                         el.child(
@@ -800,7 +896,11 @@ pub fn render_rail(
                                             } else {
                                                 p_chrome.fg_secondary
                                             }))
-                                            .child(row.name.clone()),
+                                            .child(sanitize_rail_inline(
+                                                &row.name,
+                                                MAX_RAIL_LABEL_CHARS,
+                                                "file",
+                                            )),
                                     )
                                     .when(!kiosk && (is_selected || is_active), |el| {
                                         el.child(
@@ -893,14 +993,16 @@ pub fn render_rail(
             let pin_count = view.oc.pinned_ids.len();
             let is_pinned = pin_pos.is_some();
             let title = if sess.title.is_empty() {
-                sid.clone()
+                sanitize_rail_inline(&sid, MAX_RAIL_LABEL_CHARS, "Session")
             } else {
-                sess.title.clone()
+                sanitize_rail_inline(&sess.title, MAX_RAIL_LABEL_CHARS, "Session")
             };
+            let agent_mode_display =
+                sanitize_rail_inline(&sess.agent_mode, MAX_RAIL_LABEL_CHARS, "agent");
             let mut subtitle = if is_archived {
-                format!("{} · Archived", sess.agent_mode)
+                format!("{agent_mode_display} · Archived")
             } else {
-                sess.agent_mode.clone()
+                agent_mode_display
             };
             if sess.worktree_id.is_some() {
                 subtitle.push_str(" · wt");
@@ -1076,9 +1178,9 @@ pub fn render_rail(
             let tid = thread.id.clone();
             let is_sel = view.oc.active_thread_id.as_deref() == Some(tid.as_str());
             let title = if thread.title.is_empty() {
-                tid.clone()
+                sanitize_rail_inline(&tid, MAX_RAIL_LABEL_CHARS, "Thread")
             } else {
-                thread.title.clone()
+                sanitize_rail_inline(&thread.title, MAX_RAIL_LABEL_CHARS, "Thread")
             };
             let status_tag = match thread.status {
                 srx_proto::ThreadStatus::Settled => " [settled]",
@@ -1087,7 +1189,10 @@ pub fn render_rail(
             };
             let meta = format!(
                 "{}/{} · t{} · q{}{status_tag}",
-                thread.provider, thread.model, thread.turn_count, thread.queued_count
+                sanitize_rail_inline(&thread.provider, 64, "provider"),
+                sanitize_rail_inline(&thread.model, 64, "model"),
+                thread.turn_count,
+                thread.queued_count
             );
             thread_list = thread_list.child(
                 div()
@@ -1328,7 +1433,10 @@ pub fn render_rail(
                         this.open_outliner_slug(&fav_slug, None);
                         cx.notify();
                     }))
-                    .child(format!("★ {fav}")),
+                    .child(format!(
+                        "★ {}",
+                        sanitize_rail_inline(fav, MAX_RAIL_LABEL_CHARS, "Favorite")
+                    )),
             );
         }
     }
@@ -1372,7 +1480,7 @@ pub fn render_rail(
                         this.open_outliner_page_by_rel_path(rel.clone(), None);
                         cx.notify();
                     }))
-                    .child(label),
+                    .child(sanitize_rail_inline(&label, MAX_RAIL_LABEL_CHARS, "Page")),
             );
         }
     }
@@ -1408,7 +1516,7 @@ pub fn render_rail(
                         this.open_outliner_page_by_rel_path(rel.clone(), None);
                         cx.notify();
                     }))
-                    .child(p.title.clone()),
+                    .child(sanitize_rail_inline(&p.title, MAX_RAIL_LABEL_CHARS, "Page")),
             );
         }
     }
@@ -1835,7 +1943,14 @@ pub fn render_rail(
                                     .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(rgba8(chrome.fg_primary))
-                                    .child(format!("Delete {target_rel}?")),
+                                    .child(format!(
+                                        "Delete {}?",
+                                        sanitize_rail_inline(
+                                            &target_rel,
+                                            MAX_RAIL_LABEL_CHARS,
+                                            "item"
+                                        )
+                                    )),
                             )
                             .child(
                                 div()
@@ -1966,27 +2081,34 @@ pub fn render_rail(
                 let cs = view.workspace.workspace_search_case_sensitive;
                 let query_focused = view.active_input == InputTarget::WorkspaceSearch;
                 let replace_focused = view.active_input == InputTarget::EditorReplace;
-                let query_text = if view.workspace.workspace_search_query.is_empty() {
+                let clean_query = sanitize_rail_inline(
+                    &view.workspace.workspace_search_query,
+                    MAX_RAIL_TEXT_CHARS,
+                    "",
+                );
+                let clean_replace =
+                    sanitize_rail_inline(&view.editor_replace_buf, MAX_RAIL_TEXT_CHARS, "");
+                let query_text = if clean_query.is_empty() {
                     if query_focused {
                         "Find: |".to_owned()
                     } else {
                         "Find: click to type...".to_owned()
                     }
                 } else if query_focused {
-                    format!("Find: {}|", view.workspace.workspace_search_query)
+                    format!("Find: {clean_query}|")
                 } else {
-                    format!("Find: {}", view.workspace.workspace_search_query)
+                    format!("Find: {clean_query}")
                 };
-                let replace_text = if view.editor_replace_buf.is_empty() {
+                let replace_text = if clean_replace.is_empty() {
                     if replace_focused {
                         "Replace: |".to_owned()
                     } else {
                         "Replace: click to type...".to_owned()
                     }
                 } else if replace_focused {
-                    format!("Replace: {}|", view.editor_replace_buf)
+                    format!("Replace: {clean_replace}|")
                 } else {
-                    format!("Replace: {}", view.editor_replace_buf)
+                    format!("Replace: {clean_replace}")
                 };
                 let mut hits = div().flex().flex_col().gap_0p5();
                 for (idx, hit) in view
@@ -1996,7 +2118,12 @@ pub fn render_rail(
                     .take(16)
                     .enumerate()
                 {
-                    let label = format!("{}:{} {}", hit.rel_path, hit.line, hit.preview.trim());
+                    let label = format!(
+                        "{}:{} {}",
+                        sanitize_rail_inline(&hit.rel_path, MAX_RAIL_LABEL_CHARS, "file"),
+                        hit.line,
+                        sanitize_rail_inline(hit.preview.trim(), MAX_RAIL_TEXT_CHARS, "")
+                    );
                     hits = hits.child(
                         div()
                             .id(SharedString::from(format!("rail-search-hit-{idx}")))
@@ -2366,9 +2493,9 @@ pub fn render_rail(
                         }))
                         .child(format!(
                             "{}:{} {}",
-                            hit.rel_path,
+                            sanitize_rail_inline(&hit.rel_path, MAX_RAIL_LABEL_CHARS, "file"),
                             hit.line,
-                            hit.preview.trim()
+                            sanitize_rail_inline(hit.preview.trim(), MAX_RAIL_TEXT_CHARS, "")
                         )),
                 );
             }
@@ -2539,7 +2666,11 @@ pub fn render_rail(
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .whitespace_nowrap()
-                                            .child(branch),
+                                            .child(sanitize_rail_inline(
+                                                &branch,
+                                                MAX_RAIL_LABEL_CHARS,
+                                                "HEAD",
+                                            )),
                                     )
                                 }),
                         )
@@ -2587,16 +2718,11 @@ pub fn render_rail(
                         ),
                 );
             if let Some(ref err) = scm_err {
-                list = list.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(chip_r))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .text_xs()
-                        .text_color(rgba8(chrome.status_fail))
-                        .child(err.clone()),
-                );
+                list = list.child(render_alert_banner_div(
+                    "rail-scm-error",
+                    &build_rail_scm_error_banner(err),
+                    &widget_style,
+                ));
             }
             if !kiosk {
                 let guard = DropPasteGuard::new();
@@ -2701,7 +2827,7 @@ pub fn render_rail(
                             )
                         }),
                 );
-                for (idx, item) in staged_files.iter().enumerate() {
+                for (idx, item) in staged_files.iter().take(MAX_RAIL_SCM_FILES).enumerate() {
                     let diff_rel = item.path.clone();
                     let unstage_rel = item.path.clone();
                     list = list.child(
@@ -2731,7 +2857,15 @@ pub fn render_rail(
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_color(rgba8(chrome.status_pass))
-                                    .child(format!("{} {}", item.index_status, item.path)),
+                                    .child(format!(
+                                        "{} {}",
+                                        item.index_status,
+                                        sanitize_rail_inline(
+                                            &item.path,
+                                            MAX_RAIL_LABEL_CHARS,
+                                            "file"
+                                        )
+                                    )),
                             )
                             .when(!kiosk, |el| {
                                 el.child(
@@ -2750,6 +2884,18 @@ pub fn render_rail(
                                         .child("-"),
                                 )
                             }),
+                    );
+                }
+                if staged_files.len() > MAX_RAIL_SCM_FILES {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!(
+                                "... {} more staged file(s)",
+                                staged_files.len().saturating_sub(MAX_RAIL_SCM_FILES)
+                            )),
                     );
                 }
             }
@@ -2787,7 +2933,7 @@ pub fn render_rail(
                             )
                         }),
                 );
-                for (idx, item) in unstaged_files.iter().enumerate() {
+                for (idx, item) in unstaged_files.iter().take(MAX_RAIL_SCM_FILES).enumerate() {
                     let diff_rel = item.path.clone();
                     let stage_rel = item.path.clone();
                     let discard_rel = item.path.clone();
@@ -2824,7 +2970,14 @@ pub fn render_rail(
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_color(rgba8(chrome.fg_secondary))
-                                    .child(format!("{badge} {}", item.path)),
+                                    .child(format!(
+                                        "{badge} {}",
+                                        sanitize_rail_inline(
+                                            &item.path,
+                                            MAX_RAIL_LABEL_CHARS,
+                                            "file"
+                                        )
+                                    )),
                             )
                             .when(!kiosk, |el| {
                                 el.child(
@@ -2861,15 +3014,25 @@ pub fn render_rail(
                             }),
                     );
                 }
+                if unstaged_files.len() > MAX_RAIL_SCM_FILES {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!(
+                                "... {} more changed file(s)",
+                                unstaged_files.len().saturating_sub(MAX_RAIL_SCM_FILES)
+                            )),
+                    );
+                }
             }
             if staged_files.is_empty() && unstaged_files.is_empty() && scm_err.is_none() {
-                list = list.child(
-                    div()
-                        .px_2()
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_muted))
-                        .child("Working tree clean"),
-                );
+                list = list.child(render_empty_state_card_div(
+                    "rail-scm-clean",
+                    &build_rail_scm_clean_card(),
+                    &widget_style,
+                ));
             }
             if !commits.is_empty() {
                 list = list.child(
@@ -2881,7 +3044,8 @@ pub fn render_rail(
                         .child(format!("COMMITS ({})", commits.len())),
                 );
                 for c in commits.into_iter().take(20) {
-                    let short_oid: String = c.oid.chars().take(7).collect();
+                    let short_oid: String =
+                        sanitize_presenter_text(&c.oid).chars().take(7).collect();
                     list = list.child(
                         div()
                             .px_2()
@@ -2891,7 +3055,14 @@ pub fn render_rail(
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(format!("{short_oid} {}", c.short_message)),
+                            .child(format!(
+                                "{short_oid} {}",
+                                sanitize_rail_inline(
+                                    &c.short_message,
+                                    MAX_RAIL_TEXT_CHARS,
+                                    "commit"
+                                )
+                            )),
                     );
                 }
             }
@@ -3027,7 +3198,8 @@ pub fn render_rail(
                             )
                         }),
                 );
-            for (idx, bp) in bps.into_iter().enumerate() {
+            let total_bps = bps.len();
+            for (idx, bp) in bps.into_iter().take(MAX_RAIL_DEBUG_ITEMS).enumerate() {
                 let bp_id = bp.id;
                 let bp_path = bp.rel_path.clone();
                 let bp_line = bp.line_1based;
@@ -3063,7 +3235,14 @@ pub fn render_rail(
                                     this.apply_action_status(res);
                                     cx.notify();
                                 }))
-                                .child(format!("{state_tag} {}:{bp_line}", bp.rel_path)),
+                                .child(format!(
+                                    "{state_tag} {}:{bp_line}",
+                                    sanitize_rail_inline(
+                                        &bp.rel_path,
+                                        MAX_RAIL_LABEL_CHARS,
+                                        "file"
+                                    )
+                                )),
                         )
                         .when(!kiosk, |el| {
                             el.child(
@@ -3088,6 +3267,18 @@ pub fn render_rail(
                         }),
                 );
             }
+            if total_bps > MAX_RAIL_DEBUG_ITEMS {
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "... {} more breakpoint(s)",
+                            total_bps.saturating_sub(MAX_RAIL_DEBUG_ITEMS)
+                        )),
+                );
+            }
             panel = panel.child(
                 div()
                     .text_xs()
@@ -3095,7 +3286,8 @@ pub fn render_rail(
                     .text_color(rgba8(chrome.fg_muted))
                     .child(format!("CALL STACK ({})", frames.len())),
             );
-            for (idx, frame) in frames.into_iter().enumerate() {
+            let total_frames = frames.len();
+            for (idx, frame) in frames.into_iter().take(MAX_RAIL_DEBUG_ITEMS).enumerate() {
                 let f_path = frame.rel_path.clone();
                 let f_line = frame.line_1based;
                 let can_jump = !f_path.is_empty();
@@ -3121,7 +3313,23 @@ pub fn render_rail(
                                     cx.notify();
                                 }))
                         })
-                        .child(format!("{} · {}:{f_line}", frame.name, frame.rel_path)),
+                        .child(format!(
+                            "{} · {}:{f_line}",
+                            sanitize_rail_inline(&frame.name, MAX_RAIL_LABEL_CHARS, "frame"),
+                            sanitize_rail_inline(&frame.rel_path, MAX_RAIL_LABEL_CHARS, "file")
+                        )),
+                );
+            }
+            if total_frames > MAX_RAIL_DEBUG_ITEMS {
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "... {} more frame(s)",
+                            total_frames.saturating_sub(MAX_RAIL_DEBUG_ITEMS)
+                        )),
                 );
             }
             panel = panel.child(
@@ -3131,7 +3339,8 @@ pub fn render_rail(
                     .text_color(rgba8(chrome.fg_muted))
                     .child(format!("VARIABLES ({})", vars.len())),
             );
-            for var in vars {
+            let total_vars = vars.len();
+            for var in vars.into_iter().take(MAX_RAIL_DEBUG_ITEMS) {
                 panel = panel.child(
                     div()
                         .px_1()
@@ -3140,7 +3349,24 @@ pub fn render_rail(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(format!("{}: {} = {}", var.name, var.ty, var.value)),
+                        .child(format!(
+                            "{}: {} = {}",
+                            sanitize_rail_inline(&var.name, MAX_RAIL_LABEL_CHARS, "var"),
+                            sanitize_rail_inline(&var.ty, 64, "unknown"),
+                            sanitize_rail_inline(&var.value, MAX_RAIL_TEXT_CHARS, "")
+                        )),
+                );
+            }
+            if total_vars > MAX_RAIL_DEBUG_ITEMS {
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "... {} more variable(s)",
+                            total_vars.saturating_sub(MAX_RAIL_DEBUG_ITEMS)
+                        )),
                 );
             }
             panel = panel.child(
@@ -3150,8 +3376,13 @@ pub fn render_rail(
                     .text_color(rgba8(chrome.fg_muted))
                     .child(format!("WATCH ({})", watches.len())),
             );
-            for w in watches {
-                let val = w.last_value.as_deref().unwrap_or("—");
+            let total_watches = watches.len();
+            for w in watches.into_iter().take(MAX_RAIL_DEBUG_ITEMS) {
+                let val = sanitize_rail_inline(
+                    w.last_value.as_deref().unwrap_or("—"),
+                    MAX_RAIL_TEXT_CHARS,
+                    "—",
+                );
                 panel = panel.child(
                     div()
                         .px_1()
@@ -3160,7 +3391,22 @@ pub fn render_rail(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(format!("{} = {val}", w.expression)),
+                        .child(format!(
+                            "{} = {val}",
+                            sanitize_rail_inline(&w.expression, MAX_RAIL_LABEL_CHARS, "expr")
+                        )),
+                );
+            }
+            if total_watches > MAX_RAIL_DEBUG_ITEMS {
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "... {} more watch(es)",
+                            total_watches.saturating_sub(MAX_RAIL_DEBUG_ITEMS)
+                        )),
                 );
             }
             panel.into_any_element()
@@ -3357,7 +3603,15 @@ pub fn render_rail(
                         }),
                     ),
                 );
-            for (idx, case) in cases.into_iter().enumerate() {
+            let total_cases = cases.len();
+            if total_cases == 0 {
+                list = list.child(render_empty_state_card_div(
+                    "rail-testing-empty",
+                    &build_rail_testing_empty_card(),
+                    &widget_style,
+                ));
+            }
+            for (idx, case) in cases.into_iter().take(MAX_RAIL_TEST_CASES).enumerate() {
                 let mark = match case.status {
                     srx_editor::TestCaseStatus::Passed => "PASS",
                     srx_editor::TestCaseStatus::Failed => "FAIL",
@@ -3402,7 +3656,10 @@ pub fn render_rail(
                                     this.apply_action_status(res);
                                     cx.notify();
                                 }))
-                                .child(format!("[{mark}] {}", case.name)),
+                                .child(format!(
+                                    "[{mark}] {}",
+                                    sanitize_rail_inline(&case.name, MAX_RAIL_LABEL_CHARS, "test")
+                                )),
                         )
                         .when(!kiosk, |el| {
                             el.child(
@@ -3424,6 +3681,18 @@ pub fn render_rail(
                                     .child("Run"),
                             )
                         }),
+                );
+            }
+            if total_cases > MAX_RAIL_TEST_CASES {
+                list = list.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "... {} more test(s)",
+                            total_cases.saturating_sub(MAX_RAIL_TEST_CASES)
+                        )),
                 );
             }
             if let Some(peek) = active_peek {
@@ -3466,27 +3735,28 @@ pub fn render_rail(
                                         .child("Dismiss"),
                                 ),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_primary))
-                                .child(peek.message),
-                        )
+                        .child(div().text_xs().text_color(rgba8(chrome.fg_primary)).child(
+                            sanitize_rail_inline(
+                                &peek.message,
+                                MAX_RAIL_ERROR_CHARS,
+                                "Test failed",
+                            ),
+                        ))
                         .when_some(peek.expected, |el, exp| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.status_pass))
-                                    .child(format!("expected: {exp}")),
-                            )
+                            el.child(div().text_xs().text_color(rgba8(chrome.status_pass)).child(
+                                format!(
+                                    "expected: {}",
+                                    sanitize_rail_inline(&exp, MAX_RAIL_TEXT_CHARS, "")
+                                ),
+                            ))
                         })
                         .when_some(peek.actual, |el, act| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.status_fail))
-                                    .child(format!("actual: {act}")),
-                            )
+                            el.child(div().text_xs().text_color(rgba8(chrome.status_fail)).child(
+                                format!(
+                                    "actual: {}",
+                                    sanitize_rail_inline(&act, MAX_RAIL_TEXT_CHARS, "")
+                                ),
+                            ))
                         }),
                 );
             }
@@ -3536,12 +3806,11 @@ pub fn render_rail(
                         ),
                 );
             if exts.is_empty() {
-                list = list.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_muted))
-                        .child("No WASI extensions installed"),
-                );
+                list = list.child(render_empty_state_card_div(
+                    "rail-extensions-empty",
+                    &build_rail_extensions_empty_card(),
+                    &widget_style,
+                ));
             } else {
                 for ext in exts.iter().take(64) {
                     list = list.child(
@@ -3550,7 +3819,11 @@ pub fn render_rail(
                             .py_0p5()
                             .text_xs()
                             .text_color(rgba8(chrome.fg_secondary))
-                            .child(format!("{} v{}", ext.id, ext.version)),
+                            .child(format!(
+                                "{} v{}",
+                                sanitize_rail_inline(&ext.id, MAX_RAIL_LABEL_CHARS, "extension"),
+                                sanitize_rail_inline(&ext.version, 64, "0.0.0")
+                            )),
                     );
                 }
             }
@@ -3782,7 +4055,10 @@ pub fn render_rail(
                             this.refresh_roam_from_daemon();
                             cx.notify();
                         }))
-                        .child(format!("{}{suffix}", place.title)),
+                        .child(format!(
+                            "{}{suffix}",
+                            sanitize_rail_inline(&place.title, MAX_RAIL_LABEL_CHARS, "Place")
+                        )),
                 );
             }
 
@@ -3875,7 +4151,12 @@ pub fn render_rail(
                 let origin = rt
                     .inherited_from
                     .as_deref()
-                    .map(|src| format!(" [from {src}]"))
+                    .map(|src| {
+                        format!(
+                            " [from {}]",
+                            sanitize_rail_inline(src, MAX_RAIL_LABEL_CHARS, "place")
+                        )
+                    })
                     .unwrap_or_default();
                 panel = panel.child(
                     div()
@@ -3886,7 +4167,11 @@ pub fn render_rail(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(format!("{} ({:?}){origin}", rt.thing.title, rt.thing.kind)),
+                        .child(format!(
+                            "{} ({:?}){origin}",
+                            sanitize_rail_inline(&rt.thing.title, MAX_RAIL_LABEL_CHARS, "Thing"),
+                            rt.thing.kind
+                        )),
                 );
             }
 
@@ -3943,7 +4228,11 @@ pub fn render_rail(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(format!("{}: {}", hit.sender_label, hit.snippet)),
+                        .child(format!(
+                            "{}: {}",
+                            sanitize_rail_inline(&hit.sender_label, MAX_RAIL_LABEL_CHARS, "sender"),
+                            sanitize_rail_inline(&hit.snippet, MAX_RAIL_TEXT_CHARS, "")
+                        )),
                 );
             }
 
@@ -4171,5 +4460,61 @@ mod tests {
         let flat = build_explorer_tree_rows(&paths[..2], &BTreeSet::new(), true);
         assert_eq!(flat[0].name, "lib.rs");
         assert_eq!(flat[1].name, "main.rs");
+    }
+
+    #[test]
+    fn sanitize_rail_inline_scrubs_controls_trims_and_truncates() {
+        let dirty = "\x1b[31m\u{202E}evil\x1b]0;title\x07rail\x1b[0m";
+        let clean = sanitize_rail_inline(dirty, 32, "fallback");
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(clean.contains("evil"));
+        assert!(clean.contains("rail"));
+
+        assert_eq!(sanitize_rail_inline("   ", 32, "fallback"), "fallback");
+        assert_eq!(
+            sanitize_rail_inline("\x1b[31m\x1b[0m", 32, "fallback"),
+            "fallback"
+        );
+        assert_eq!(sanitize_rail_inline("abcdef", 0, "fallback"), "");
+
+        let long = "x".repeat(20);
+        let truncated = sanitize_rail_inline(&long, 8, "fallback");
+        assert_eq!(truncated.chars().count(), 8);
+        assert!(truncated.ends_with('…'));
+    }
+
+    #[test]
+    fn rail_empty_cards_and_scm_error_banner_render_via_prangri_presenters() {
+        let palette = srx_icons::community::palette_for(
+            srx_icons::community::ThemeRef::Builtin(srx_icons::theme::ThemeId::SharbhDark),
+            false,
+        );
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+
+        let explorer = build_rail_explorer_empty_card();
+        assert_eq!(explorer.title(), "No folder open");
+        let _ = render_empty_state_card_div("t-rail-explorer-empty", &explorer, &style);
+
+        let scm_clean = build_rail_scm_clean_card();
+        assert_eq!(scm_clean.title(), "Working tree clean");
+        let _ = render_empty_state_card_div("t-rail-scm-clean", &scm_clean, &style);
+
+        let scm_err = build_rail_scm_error_banner("\x1b[31mgit failed\x1b[0m");
+        assert_eq!(scm_err.title(), "Source Control error");
+        assert!(!scm_err.message().contains('\x1b'));
+        assert!(scm_err.message().contains("git failed"));
+        let _ = render_alert_banner_div("t-rail-scm-error", &scm_err, &style);
+
+        let blank_err = build_rail_scm_error_banner("   ");
+        assert_eq!(blank_err.message(), "Failed to read repository status.");
+
+        let exts = build_rail_extensions_empty_card();
+        assert_eq!(exts.title(), "No WASI extensions installed");
+        let _ = render_empty_state_card_div("t-rail-ext-empty", &exts, &style);
+
+        let tests = build_rail_testing_empty_card();
+        assert_eq!(tests.title(), "No test cases discovered");
+        let _ = render_empty_state_card_div("t-rail-tests-empty", &tests, &style);
     }
 }
