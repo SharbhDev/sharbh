@@ -606,6 +606,24 @@ impl EvolutionPolicyContext {
     }
 }
 
+/// Fail-closed attributes for grounded turn inspection and human restart controls (`design/grounding.md`).
+///
+/// `ToolWhy` prose is excluded structurally from `SecurityContext` so model text carries zero authority.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundingPolicyContext {
+    pub same_workspace: bool,
+    pub condition_kind: String,
+    pub restart_option: String,
+}
+
+impl GroundingPolicyContext {
+    /// Inert fail-closed attributes attached to unrelated actions so `grounding*` fields stay schema-complete.
+    pub fn neutral() -> Self {
+        Self::default()
+    }
+}
+
 impl Default for EnvelopePolicyContext {
     fn default() -> Self {
         Self {
@@ -1039,6 +1057,26 @@ fn validate_mesh_context(mesh: &MeshPolicyContext) -> Result<(), PolicyError> {
         return Err(PolicyError::EntityParse(
             "shard_rtt_us and shard_bandwidth_mbps must be non-negative".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_grounding_context(grounding: &GroundingPolicyContext) -> Result<(), PolicyError> {
+    for (field, value) in [
+        ("groundingConditionKind", grounding.condition_kind.as_str()),
+        ("groundingRestartOption", grounding.restart_option.as_str()),
+    ] {
+        if value.len() > 64 {
+            return Err(PolicyError::EntityParse(format!(
+                "{field} length {} exceeds 64 bytes",
+                value.len()
+            )));
+        }
+        if value.chars().any(srx_proto::is_invisible_or_control) {
+            return Err(PolicyError::EntityParse(format!(
+                "{field} contains invisible or control character"
+            )));
+        }
     }
     Ok(())
 }
@@ -1735,6 +1773,7 @@ impl CedarPolicyEngine {
         checker: &CheckerPolicyContext,
         envelope: &EnvelopePolicyContext,
         evolution: &EvolutionPolicyContext,
+        grounding: &GroundingPolicyContext,
     ) -> Result<Context, PolicyError> {
         let active_slug =
             validate_bot_profile_slug_attr(bot_profile.active_profile_slug.as_deref())?;
@@ -2213,6 +2252,18 @@ impl CedarPolicyEngine {
                 "evolutionScopeFrozen".to_owned(),
                 RestrictedExpression::new_bool(evolution.scope_frozen),
             ),
+            (
+                "groundingSameWorkspace".to_owned(),
+                RestrictedExpression::new_bool(grounding.same_workspace),
+            ),
+            (
+                "groundingConditionKind".to_owned(),
+                RestrictedExpression::new_string(grounding.condition_kind.clone()),
+            ),
+            (
+                "groundingRestartOption".to_owned(),
+                RestrictedExpression::new_string(grounding.restart_option.clone()),
+            ),
         ]);
 
         Context::from_pairs(ctx_map).map_err(|e| PolicyError::EntityParse(e.to_string()))
@@ -2252,6 +2303,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2287,6 +2339,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2322,6 +2375,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2360,6 +2414,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2395,6 +2450,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2430,6 +2486,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2465,6 +2522,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2500,6 +2558,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2535,6 +2594,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2570,6 +2630,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2605,6 +2666,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2640,6 +2702,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2675,6 +2738,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2710,6 +2774,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2745,6 +2810,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2780,6 +2846,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2815,6 +2882,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2850,6 +2918,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2885,6 +2954,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2935,6 +3005,7 @@ impl CedarPolicyEngine {
             checker,
             &EnvelopePolicyContext::neutral(),
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -2970,6 +3041,7 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             envelope,
             &EvolutionPolicyContext::neutral(),
+            &GroundingPolicyContext::neutral(),
             now_ns,
         )
     }
@@ -3011,6 +3083,44 @@ impl CedarPolicyEngine {
             &CheckerPolicyContext::neutral(),
             &EnvelopePolicyContext::neutral(),
             evolution,
+            &GroundingPolicyContext::neutral(),
+            now_ns,
+        )
+    }
+
+    /// Evaluates a policy request with grounded inspection and restart attributes (`design/grounding.md`).
+    pub fn evaluate_with_grounding_attrs(
+        &self,
+        request: &PolicyRequest,
+        grounding: &GroundingPolicyContext,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        validate_grounding_context(grounding)?;
+        self.evaluate_internal(
+            request,
+            None,
+            PluginCrlState::UnboundLocal,
+            false,
+            AirgapEvalAttrs::default(),
+            &MeshPolicyContext::default(),
+            None,
+            &BotProfilePolicyContext::default(),
+            &SpacePolicyContext::default(),
+            &BrowserTakeoverPolicyContext::default(),
+            &ReviewPolicyContext::default(),
+            &ContractPolicyContext::default(),
+            &ReproPolicyContext::default(),
+            &HavoPolicyContext::default(),
+            &TwinPolicyContext::default(),
+            None,
+            None,
+            &TaskEnvPolicyContext::default(),
+            &ScheduledGrantPolicyContext::default(),
+            &SpeculatePolicyContext::default(),
+            &CheckerPolicyContext::neutral(),
+            &EnvelopePolicyContext::neutral(),
+            &EvolutionPolicyContext::neutral(),
+            grounding,
             now_ns,
         )
     }
@@ -3041,6 +3151,7 @@ impl CedarPolicyEngine {
         checker: &CheckerPolicyContext,
         envelope: &EnvelopePolicyContext,
         evolution: &EvolutionPolicyContext,
+        grounding: &GroundingPolicyContext,
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
         validate_mesh_context(mesh)?;
@@ -3093,6 +3204,7 @@ impl CedarPolicyEngine {
             checker,
             envelope,
             evolution,
+            grounding,
         )?;
 
         let cedar_req = Request::new(p_uid, a_uid, r_uid, context, Some(&self.schema))

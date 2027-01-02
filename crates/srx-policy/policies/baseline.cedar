@@ -1481,6 +1481,50 @@ forbid (
     ))
 };
 
+// Grounding Invariant 1: Restrict InspectAgent to same workspace and block plugins and unverified/revoked peers.
+@id("inv-grounding-1-inspect-workspace-scope")
+forbid (
+    principal,
+    action == Srx::Action::"InspectAgent",
+    resource
+) when {
+    !context.groundingSameWorkspace ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (!principal.verified || principal.revoked))
+};
+
+// Grounding Invariant 2: Restrict TurnRestartInvoke to verified human operators and block TvKiosk/KioskViewer/Observer.
+@id("inv-grounding-2-restart-human-only-and-no-tv")
+forbid (
+    principal,
+    action == Srx::Action::"TurnRestartInvoke",
+    resource
+) when {
+    principal is Srx::Agent ||
+    principal is Srx::Worker ||
+    principal is Srx::Plugin ||
+    (principal is Srx::Peer && (
+        principal.surfaceKind == "TvKiosk" ||
+        principal.role == "KioskViewer" ||
+        principal.role == "Observer" ||
+        !principal.verified ||
+        principal.revoked
+    ))
+};
+
+// Grounding Invariant 3: Prevent PolicyBlocked turn conditions from selecting bypass restart options.
+@id("inv-grounding-3-policy-blocked-no-bypass")
+forbid (
+    principal,
+    action == Srx::Action::"TurnRestartInvoke",
+    resource
+) when {
+    context.groundingConditionKind == "PolicyBlocked" &&
+    (context.groundingRestartOption == "RetryWithBackoff" ||
+     context.groundingRestartOption == "SubstituteValue" ||
+     context.groundingRestartOption == "SkipToolCall")
+};
+
 // Baseline permit allowing safe operations unless a forbid invariant fires.
 @id("base-permit-safe-defaults")
 permit (

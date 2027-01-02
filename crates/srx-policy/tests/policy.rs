@@ -1061,6 +1061,12 @@ fn pilot_kit_cedar_addon_validates_strictly_and_enforces_forbid_rules() {
                 serde_json::json!(false),
             );
             map.insert("evolutionScopeFrozen".to_owned(), serde_json::json!(false));
+            map.insert(
+                "groundingSameWorkspace".to_owned(),
+                serde_json::json!(false),
+            );
+            map.insert("groundingConditionKind".to_owned(), serde_json::json!(""));
+            map.insert("groundingRestartOption".to_owned(), serde_json::json!(""));
         }
         Context::from_json_value(json, None).unwrap_or_else(|e| panic!("Context parse failed: {e}"))
     };

@@ -112,6 +112,9 @@ namespace Srx {
         evolutionHasCedarSmtProof: Bool,
         evolutionZone01HashMatch: Bool,
         evolutionScopeFrozen: Bool,
+        groundingSameWorkspace: Bool,
+        groundingConditionKind: String,
+        groundingRestartOption: String,
     };
 
     entity User;
@@ -320,6 +323,12 @@ namespace Srx {
     };
 
     action LoraJobSubmit, PromoteLoraAdapter, RankChangeValue, PromoteEvolutionCandidate, EvolutionFreeze appliesTo {
+        principal: [User, Agent, Worker, Plugin, Peer],
+        resource: [Repo, File],
+        context: SecurityContext
+    };
+
+    action InspectAgent, TurnRestartInvoke appliesTo {
         principal: [User, Agent, Worker, Plugin, Peer],
         resource: [Repo, File],
         context: SecurityContext
