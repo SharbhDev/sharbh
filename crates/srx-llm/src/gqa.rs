@@ -174,6 +174,7 @@ pub(crate) fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "maion-coder" => Some("maion-coder"),
         "granite_swa" => Some("granite_swa"),
         "bienenelfe1" => Some("bienenelfe1"),
+        "kolibri1" => Some("kolibri1"),
         "nanbeige" => Some("nanbeige"),
         "minicpm5_moe" => Some("minicpm5_moe"),
         "ergo" => Some("ergo"),
@@ -199,12 +200,14 @@ pub(crate) fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
         "chameleon" => Some("chameleon"),
         "grok" => Some("grok"),
         "ricursive" => Some("ricursive"),
+        "hunyuan_vl" => Some("hunyuan_vl"),
+        "paddleocr" => Some("paddleocr"),
         _ => None,
     }
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `hunyuan_vl`, `paddleocr`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `kolibri1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -236,6 +239,7 @@ impl ArchSpec {
                 | "flint"
                 | "maion-coder"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "minicpm5_moe"
                 | "ergo"
                 | "beam"
@@ -255,6 +259,9 @@ impl ArchSpec {
         if raw_expert_count > MAX_GQA_EXPERTS {
             candle_core::bail!("invalid expert_count={raw_expert_count} (0..={MAX_GQA_EXPERTS})");
         }
+        if matches!(arch, "hunyuan_vl" | "paddleocr") && raw_expert_count > 1 {
+            candle_core::bail!("{arch} does not support MoE (expert_count={raw_expert_count})");
+        }
         let (expert_count, expert_used_count, norm_topk_prob) = if raw_expert_count > 1 {
             let used = meta_u32(ct, &format!("{prefix}.expert_used_count")).unwrap_or(0) as usize;
             if used == 0 || used > raw_expert_count {
@@ -266,7 +273,13 @@ impl ArchSpec {
                 true
             } else if matches!(
                 arch,
-                "flint" | "bienenelfe1" | "minicpm5_moe" | "ergo" | "beam" | "muse-spark"
+                "flint"
+                    | "bienenelfe1"
+                    | "kolibri1"
+                    | "minicpm5_moe"
+                    | "ergo"
+                    | "beam"
+                    | "muse-spark"
             ) {
                 let key = format!("{prefix}.expert_weights_norm");
                 meta_bool(ct, &key)
@@ -410,6 +423,7 @@ impl ArchSpec {
                 | "maion-coder"
                 | "granite_swa"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "grovemoe"
                 | "hy_v3"
                 | "chameleon"
@@ -417,6 +431,8 @@ impl ArchSpec {
                 | "qwen2vl"
                 | "qwen3vl"
                 | "qwen3vlmoe"
+                | "hunyuan_vl"
+                | "paddleocr"
         ) && rope_dim != head_dim
         {
             candle_core::bail!(
@@ -508,8 +524,8 @@ impl ArchSpec {
         if !rope_freq_base.is_finite() || rope_freq_base <= 0.0 {
             candle_core::bail!("invalid rope_freq_base={rope_freq_base}");
         }
-        if arch == "hunyuan-dense"
-            && let Some(alpha) = meta_f32(ct, "hunyuan-dense.rope.scaling.alpha")
+        if matches!(arch, "hunyuan-dense" | "hunyuan_vl")
+            && let Some(alpha) = meta_f32(ct, &format!("{prefix}.rope.scaling.alpha"))
         {
             let alpha_f64 = f64::from(alpha);
             if !alpha_f64.is_finite() || alpha_f64 < 0.0 {
@@ -518,7 +534,7 @@ impl ArchSpec {
             if alpha_f64 > 0.0 {
                 if rope_dim <= 2 {
                     candle_core::bail!(
-                        "hunyuan-dense rope.scaling.alpha requires rope_dim > 2, got {rope_dim}"
+                        "{arch} rope.scaling.alpha requires rope_dim > 2, got {rope_dim}"
                     );
                 }
                 let scaled =
@@ -552,6 +568,7 @@ impl ArchSpec {
                 | "maion-coder"
                 | "granite_swa"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "ergo"
                 | "beam"
                 | "maple"
@@ -578,6 +595,7 @@ impl ArchSpec {
                 | "maion-coder"
                 | "granite_swa"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "beam"
                 | "maple"
                 | "spark2_5"
@@ -823,12 +841,14 @@ impl ArchSpec {
                 candle_core::bail!("granite_swa multimodal deepstack_mapping unsupported");
             }
         }
-        if arch == "bienenelfe1" {
-            if meta_u32(ct, "bienenelfe1.expert_shared_count") != Some(1) {
-                candle_core::bail!("bienenelfe1 requires expert_shared_count == 1");
+        if matches!(arch, "bienenelfe1" | "kolibri1") {
+            if meta_u32(ct, &format!("{prefix}.expert_shared_count")) != Some(1) {
+                candle_core::bail!("{arch} requires expert_shared_count == 1");
             }
-            if meta_u32(ct, "bienenelfe1.expert_shared_feed_forward_length").unwrap_or(0) == 0 {
-                candle_core::bail!("bienenelfe1 requires expert_shared_feed_forward_length > 0");
+            if meta_u32(ct, &format!("{prefix}.expert_shared_feed_forward_length")).unwrap_or(0)
+                == 0
+            {
+                candle_core::bail!("{arch} requires expert_shared_feed_forward_length > 0");
             }
         }
         if arch == "flint" {
@@ -902,8 +922,10 @@ impl ArchSpec {
             None
         };
         let rope_scaling = parse_rope_scaling(ct, prefix, context_length)?;
-        if matches!(arch, "qwen2vl" | "qwen3vl" | "qwen3vlmoe") {
-            validate_mrope_sections(ct, prefix, head_dim)?;
+        if matches!(arch, "qwen2vl" | "qwen3vl" | "qwen3vlmoe" | "paddleocr") {
+            validate_mrope_sections(ct, prefix, head_dim, true)?;
+        } else if arch == "hunyuan_vl" {
+            validate_mrope_sections(ct, prefix, head_dim, false)?;
         } else if let Some(gguf_file::Value::Array(sections)) = ct
             .metadata
             .get(&format!("{prefix}.rope.dimension_sections"))
@@ -969,6 +991,7 @@ impl ArchSpec {
                 | "flint"
                 | "maion-coder"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "minicpm5_moe"
                 | "beam"
                 | "bitnet"
@@ -982,10 +1005,13 @@ impl ArchSpec {
                 | "laguna"
                 | "grok"
                 | "ricursive"
+                | "hunyuan_vl"
+                | "paddleocr"
         );
         let expert_gating_func = match meta_u32(ct, &format!("{prefix}.expert_gating_func")) {
             None | Some(0) => match arch {
-                "exaone-moe" | "bailingmoe2" | "flint" | "bienenelfe1" | "muse-spark" => {
+                "exaone-moe" | "bailingmoe2" | "flint" | "bienenelfe1" | "kolibri1"
+                | "muse-spark" => {
                     candle_core::bail!("{arch} requires expert_gating_func (1..=3)")
                 }
                 "glm4moe" | "llama4" | "minimax-m2" | "afmoe" | "cohere2moe" | "minicpm5_moe"
@@ -1258,7 +1284,10 @@ impl ArchSpec {
             None
         };
         let use_post_rope_qk_l2_norm = arch == "llama4" && expert_count != 128;
-        let use_post_rope_qk_norm = matches!(arch, "hunyuan-dense" | "hunyuan-moe" | "maincoder");
+        let use_post_rope_qk_norm = matches!(
+            arch,
+            "hunyuan-dense" | "hunyuan-moe" | "hunyuan_vl" | "maincoder"
+        );
         let residual_scale = if arch == "minicpm" {
             let default_rs = 1.4_f32 / (block_count as f32).sqrt();
             let rs = meta_f32(ct, "minicpm.residual_scale").unwrap_or(default_rs);
@@ -2513,6 +2542,7 @@ impl GqaModel {
         } else if matches!(
             spec.arch.as_str(),
             "bienenelfe1"
+                | "kolibri1"
                 | "ergo"
                 | "maple"
                 | "muse-glimmer"
@@ -3285,6 +3315,7 @@ impl GqaStage {
             } else if matches!(
                 spec.arch.as_str(),
                 "bienenelfe1"
+                    | "kolibri1"
                     | "ergo"
                     | "maple"
                     | "muse-glimmer"
@@ -4378,6 +4409,7 @@ fn load_gqa_layers<R: Read + Seek>(
             | "maion-coder"
             | "granite_swa"
             | "bienenelfe1"
+            | "kolibri1"
             | "beam"
             | "maple"
             | "spark2_5"
@@ -4993,6 +5025,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "bailingmoe2"
                     | "hunyuan-dense"
                     | "hunyuan-moe"
+                    | "hunyuan_vl"
                     | "minimax-m2"
                     | "mellum"
                     | "maincoder"
@@ -5003,6 +5036,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "flint"
                     | "maion-coder"
                     | "bienenelfe1"
+                    | "kolibri1"
                     | "ergo"
                     | "beam"
                     | "maple"
@@ -5299,6 +5333,7 @@ fn load_gqa_layers<R: Read + Seek>(
                         | "flint"
                         | "granite_swa"
                         | "bienenelfe1"
+                        | "kolibri1"
                         | "minicpm5_moe"
                         | "ergo"
                         | "beam"
@@ -5364,6 +5399,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 "minimax-m2"
                     | "afmoe"
                     | "bienenelfe1"
+                    | "kolibri1"
                     | "minicpm5_moe"
                     | "ergo"
                     | "beam"
@@ -5686,6 +5722,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "bailingmoe2"
                     | "hunyuan-moe"
                     | "bienenelfe1"
+                    | "kolibri1"
                     | "hy_v3"
                     | "step35"
                     | "laguna"
@@ -5919,7 +5956,7 @@ fn load_gqa_layers<R: Read + Seek>(
                 exp_probs_b,
                 weights_scale: spec.expert_weights_scale,
                 shared_expert_avg_scale,
-                bias_before_gating: spec.arch == "bienenelfe1",
+                bias_before_gating: matches!(spec.arch.as_str(), "bienenelfe1" | "kolibri1"),
                 select_with_sigmoid: spec.arch == "grovemoe",
                 adjugate,
                 shared_expert,
@@ -6295,6 +6332,7 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "afmoe"
                     | "maion-coder"
                     | "bienenelfe1"
+                    | "kolibri1"
                     | "ergo"
                     | "beam"
                     | "muse-glimmer"
@@ -6442,6 +6480,7 @@ fn load_gqa_layers<R: Read + Seek>(
             spec.arch.as_str(),
             "maion-coder"
                 | "bienenelfe1"
+                | "kolibri1"
                 | "ergo"
                 | "beam"
                 | "maple"
@@ -8260,12 +8299,15 @@ fn validate_mrope_sections(
     ct: &gguf_file::Content,
     prefix: &str,
     head_dim: usize,
+    required: bool,
 ) -> candle_core::Result<()> {
     let key = format!("{prefix}.rope.dimension_sections");
-    let val = ct
-        .metadata
-        .get(&key)
-        .ok_or_else(|| candle_core::Error::Msg(format!("{prefix} requires {key}")))?;
+    let Some(val) = ct.metadata.get(&key) else {
+        if required {
+            candle_core::bail!("{prefix} requires {key}");
+        }
+        return Ok(());
+    };
     let mut sections = [0_usize; 4];
     match val {
         gguf_file::Value::Array(arr) => {
@@ -8286,7 +8328,7 @@ fn validate_mrope_sections(
             sections = [v; 4];
         }
     }
-    if sections[0] == 0 && sections[1] == 0 && sections[2] == 0 {
+    if required && sections[0] == 0 && sections[1] == 0 && sections[2] == 0 {
         candle_core::bail!("invalid {key}: at least one of sections[0..3] must be positive");
     }
     let sect_dims = sections
