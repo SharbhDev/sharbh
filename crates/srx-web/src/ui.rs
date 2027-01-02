@@ -2950,6 +2950,151 @@ fn encode_workbench_query_param(input: &str) -> String {
     out
 }
 
+const MAX_CHAT_MD_LINES: usize = 256;
+
+fn fence_lang_to_highlight_path(lang: &str) -> &'static str {
+    let token = lang
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "rs" | "rust" => "snippet.rs",
+        "sn" | "shulni" => "snippet.sn",
+        "toml" => "snippet.toml",
+        "yaml" | "yml" => "snippet.yaml",
+        "json" | "jsonl" => "snippet.json",
+        "md" | "markdown" => "snippet.md",
+        "cedar" => "snippet.cedar",
+        "sh" | "bash" | "zsh" | "shell" => "snippet.sh",
+        _ => "snippet.txt",
+    }
+}
+
+fn render_inline_code_html(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('`') {
+        out.push_str(&html_escape(&rest[..open]));
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('`') {
+            out.push_str("<code>");
+            out.push_str(&html_escape(&after_open[..close]));
+            out.push_str("</code>");
+            rest = &after_open[close + 1..];
+        } else {
+            out.push_str(&html_escape(&rest[open..]));
+            return out;
+        }
+    }
+    out.push_str(&html_escape(rest));
+    out
+}
+
+fn flush_chat_md_code_fence(out: &mut String, lang: &str, lines: &[String]) {
+    let path = fence_lang_to_highlight_path(lang);
+    out.push_str("<pre class=\"code-pre\"><code>");
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(&crate::highlight::highlight_line(path, line));
+    }
+    out.push_str("</code></pre>");
+}
+
+/// Renders bounded, sanitized assistant Markdown as zero-JS, zero-inline-style HTML.
+pub fn render_chat_markdown_html(raw: &str) -> String {
+    let clean = sanitize_terminal_output(raw);
+    let mut out = String::new();
+    let mut in_fence = false;
+    let mut fence_lang = String::new();
+    let mut fence_lines: Vec<String> = Vec::new();
+    let mut in_list = false;
+    let mut truncated = false;
+
+    for (idx, line) in clean.lines().enumerate() {
+        if idx >= MAX_CHAT_MD_LINES {
+            truncated = true;
+            break;
+        }
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if in_list {
+                out.push_str("</ul>");
+                in_list = false;
+            }
+            if in_fence {
+                flush_chat_md_code_fence(&mut out, &fence_lang, &fence_lines);
+                fence_lang.clear();
+                fence_lines.clear();
+                in_fence = false;
+            } else {
+                fence_lang = rest.trim().to_owned();
+                in_fence = true;
+            }
+            continue;
+        }
+        if in_fence {
+            fence_lines.push(line.to_owned());
+            continue;
+        }
+        if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            if !in_list {
+                out.push_str("<ul>");
+                in_list = true;
+            }
+            out.push_str("<li>");
+            out.push_str(&render_inline_code_html(item));
+            out.push_str("</li>");
+            continue;
+        }
+        if in_list {
+            out.push_str("</ul>");
+            in_list = false;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("### ") {
+            out.push_str("<h4>");
+            out.push_str(&render_inline_code_html(heading));
+            out.push_str("</h4>");
+        } else if let Some(heading) = trimmed
+            .strip_prefix("## ")
+            .or_else(|| trimmed.strip_prefix("# "))
+        {
+            out.push_str("<h3>");
+            out.push_str(&render_inline_code_html(heading));
+            out.push_str("</h3>");
+        } else if let Some(quote) = trimmed.strip_prefix("> ") {
+            out.push_str("<blockquote><p class=\"chat-text\">");
+            out.push_str(&render_inline_code_html(quote));
+            out.push_str("</p></blockquote>");
+        } else {
+            out.push_str("<p class=\"chat-text\">");
+            out.push_str(&render_inline_code_html(line));
+            out.push_str("</p>");
+        }
+    }
+    if in_list {
+        out.push_str("</ul>");
+    }
+    if in_fence {
+        flush_chat_md_code_fence(&mut out, &fence_lang, &fence_lines);
+    }
+    if truncated {
+        out.push_str("<p class=\"chat-text\">… (truncated)</p>");
+    }
+    if out.is_empty() {
+        return "<div class=\"srx-prose\"><p class=\"chat-text\"></p></div>".to_owned();
+    }
+    format!("<div class=\"srx-prose\">{out}</div>")
+}
+
 /// Renders the minimalist two-pane zero-JS SSR workbench (`GET /workspace`).
 pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String {
     let is_operator = model.session.role == "Operator";
@@ -3016,8 +3161,21 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
     let mut transcript_html = String::new();
     let skip = model.nodes.len().saturating_sub(MAX_WORKBENCH_NODES);
     for node in model.nodes.iter().skip(skip) {
-        let role_esc = html_escape(&node.role);
-        let content_esc = html_escape(&sanitize_terminal_output(&node.content));
+        let role_lower = node.role.trim().to_ascii_lowercase();
+        let (card_cls, badge_cls, role_label) = match role_lower.as_str() {
+            "user" => (
+                "card card-spacer card-hi",
+                "badge badge-ok",
+                "User".to_owned(),
+            ),
+            "assistant" => (
+                "card card-spacer",
+                "badge badge-info",
+                "Assistant".to_owned(),
+            ),
+            "tool" => ("card card-spacer", "badge badge-warn", "Tool".to_owned()),
+            _ => ("card card-spacer", "badge", html_escape(&node.role)),
+        };
         let taint_badge = if node.tainted {
             " <span class=\"badge badge-warn\">tainted</span>"
         } else {
@@ -3029,8 +3187,28 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
             }
             _ => String::new(),
         };
+        let thinking_html = match node
+            .reasoning
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            Some(reasoning) => format!(
+                "<details><summary>Thinking</summary><p class=\"chat-text\">{}</p></details>",
+                html_escape(&sanitize_terminal_output(reasoning))
+            ),
+            None => String::new(),
+        };
+        let body_html = if role_lower == "assistant" {
+            render_chat_markdown_html(&node.content)
+        } else {
+            format!(
+                "<p class=\"chat-text\">{}</p>",
+                html_escape(&sanitize_terminal_output(&node.content))
+            )
+        };
         transcript_html.push_str(&format!(
-            "<article class=\"card card-spacer\"><div class=\"pills\"><span class=\"badge badge-info\">{role_esc}</span>{model_badge}{taint_badge}</div><p class=\"chat-text\">{content_esc}</p></article>\n"
+            "<article class=\"{card_cls}\"><div class=\"pills\"><span class=\"{badge_cls}\">{role_label}</span>{model_badge}{taint_badge}</div>{thinking_html}{body_html}</article>\n"
         ));
     }
     if transcript_html.is_empty() {
@@ -3038,6 +3216,29 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
             "<div class=\"term-empty\">Send a message below or use /plan, /fast, /btw, or /&lt;skill&gt;.</div>\n",
         );
     }
+
+    let mode_toggle_html = if is_operator && !model.active_session_id.is_empty() {
+        let build_cls = if chat_mode.eq_ignore_ascii_case("Plan") {
+            "btn"
+        } else {
+            "btn btn-primary"
+        };
+        let plan_cls = if chat_mode.eq_ignore_ascii_case("Plan") {
+            "btn btn-primary"
+        } else {
+            "btn"
+        };
+        format!(
+            "<form class=\"vp-inline-form\" method=\"post\" action=\"/workspace/daemon/chat/update\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"session_id\" value=\"{active_esc}\">\
+<button class=\"{build_cls}\" type=\"submit\" name=\"agent_mode\" value=\"Build\">Build</button>\
+<button class=\"{plan_cls}\" type=\"submit\" name=\"agent_mode\" value=\"Plan\">Plan</button>\
+</form>"
+        )
+    } else {
+        String::new()
+    };
 
     let hidden_sid_html = if model.active_session_id.is_empty() {
         String::new()
@@ -3121,7 +3322,7 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
 </aside>\
 <section class=\"ws-main-col\" aria-label=\"Chat workbench\">\
 <div class=\"card\">\
-<div class=\"pills\"><h2>Transcript</h2><a class=\"badge\" href=\"{sse_href_esc}\">Live SSE Feed</a></div>\
+<div class=\"pills\"><h2>Transcript</h2>{mode_toggle_html}<a class=\"badge\" href=\"{sse_href_esc}\">Live SSE Feed</a></div>\
 {transcript_html}\
 </div>\
 <div class=\"card card-hi\">\
@@ -12785,5 +12986,109 @@ mod chat_text_wrap_tests {
         let ur_viewer = render_host_discovery_card(&daemon, "tok123", "", false);
         assert!(!ur_viewer.contains("/workspace/daemon/host-discovery/usage/rescan"));
         assert!(daemon.for_kiosk().host_usage_rollup.is_none());
+    }
+
+    #[test]
+    fn workbench_renders_markdown_thinking_roles_and_build_plan_toggle() {
+        let session = WebSessionSummary {
+            session_token: "op-tok-123".to_owned(),
+            sas_code: "123456".to_owned(),
+            role: "Operator".to_owned(),
+            expires_ns: i64::MAX,
+            gpu_backend: "CPU".to_owned(),
+            theme_family: "sharbh".to_owned(),
+            theme_slug: "sharbh-dark".to_owned(),
+            cvd_safe: false,
+            ui_density: UiDensity::Normal,
+            morph_profile: "f2".to_owned(),
+        };
+        let chat_sessions = vec![srx_proto::ChatSessionRecord {
+            session_id: "sid-plan-1".to_owned(),
+            parent_session_id: None,
+            repo_id: "sharbh".to_owned(),
+            title: "Plan Session".to_owned(),
+            agent_mode: "Plan".to_owned(),
+            autonomy_mode: "balanced".to_owned(),
+            sandbox_tier: "strict".to_owned(),
+            egress_tier: "airgap_local".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 0,
+            updated_ns: 0,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        }];
+        let nodes = vec![
+            srx_proto::ChatNodeRecord {
+                node_id: "n-1".to_owned(),
+                session_id: "sid-plan-1".to_owned(),
+                turn_index: 1,
+                role: "user".to_owned(),
+                content: "Check the crate".to_owned(),
+                model_id: None,
+                reasoning: None,
+                trust_rank: 0,
+                tainted: false,
+                payload_cas_hex: String::new(),
+                created_ns: 0,
+            },
+            srx_proto::ChatNodeRecord {
+                node_id: "n-2".to_owned(),
+                session_id: "sid-plan-1".to_owned(),
+                turn_index: 2,
+                role: "assistant".to_owned(),
+                content: concat!(
+                    "# Summary\n",
+                    "```rust\n",
+                    "let x = 42;\n",
+                    "```\n",
+                    "- inspect `src/lib.rs`\n",
+                    "> quote\n",
+                    "<script>alert(1)</script>"
+                )
+                .to_owned(),
+                model_id: Some("local-default".to_owned()),
+                reasoning: Some("checked tree".to_owned()),
+                trust_rank: 0,
+                tainted: false,
+                payload_cas_hex: String::new(),
+                created_ns: 0,
+            },
+        ];
+        let html = render_workspace_workbench_page(&WorkbenchPageModel {
+            egress: EgressTier::AirgapLocal,
+            session: &session,
+            workspace_label: "sharbh",
+            chat_sessions: &chat_sessions,
+            active_session_id: "sid-plan-1",
+            nodes: &nodes,
+            notice: None,
+        });
+        let lower = html.to_ascii_lowercase();
+        assert!(
+            !lower.contains("<script"),
+            "script tag leaked in workbench HTML"
+        );
+        assert!(
+            !lower.contains("style="),
+            "inline style leaked in workbench HTML"
+        );
+        assert!(html.contains("<option value=\"Plan\" selected>"));
+        assert!(html.contains("action=\"/workspace/daemon/chat/update\""));
+        assert!(html.contains("class=\"btn\" type=\"submit\" name=\"agent_mode\" value=\"Build\""));
+        assert!(html.contains(
+            "class=\"btn btn-primary\" type=\"submit\" name=\"agent_mode\" value=\"Plan\""
+        ));
+        assert!(html.contains("card card-spacer card-hi"));
+        assert!(html.contains("badge badge-ok\">User</span>"));
+        assert!(html.contains("<details><summary>Thinking</summary>"));
+        assert!(html.contains("checked tree"));
+        assert!(html.contains("<pre class=\"code-pre\"><code>"));
+        assert!(html.contains("<span class=\"tok-"));
+        assert!(html.contains("<ul><li>"));
+        assert!(html.contains("<code>src/lib.rs</code>"));
+        assert!(html.contains("<blockquote>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     }
 }
