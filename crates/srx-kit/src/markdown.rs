@@ -784,6 +784,8 @@ where
     let mut current_cell: Option<String> = None;
     let mut in_table = false;
     let mut in_table_head = false;
+    // True while `paragraph` holds the text after display math inside one paragraph.
+    let mut paragraph_after_math = false;
 
     let push_text = |chunk: &str,
                      heading: &mut Option<(u8, String)>,
@@ -852,11 +854,19 @@ where
             }
             Event::End(TagEnd::Paragraph) => {
                 if let Some((text, links)) = paragraph.take() {
-                    blocks.push(MarkdownBlock::Paragraph {
-                        text: strip_bidi_controls(&text),
-                        links,
-                    });
+                    let text = if paragraph_after_math {
+                        text.trim_start().to_owned()
+                    } else {
+                        text
+                    };
+                    if !(paragraph_after_math && text.trim().is_empty() && links.is_empty()) {
+                        blocks.push(MarkdownBlock::Paragraph {
+                            text: strip_bidi_controls(&text),
+                            links,
+                        });
+                    }
                 }
+                paragraph_after_math = false;
             }
             Event::Start(Tag::List(first)) => {
                 list_stack.push(first.is_some());
@@ -947,13 +957,22 @@ where
                 );
             }
             Event::DisplayMath(tex) => {
-                if let Some((text, links)) = paragraph.take()
-                    && !text.trim().is_empty()
-                {
-                    blocks.push(MarkdownBlock::Paragraph {
-                        text: strip_bidi_controls(&text),
-                        links,
-                    });
+                // Display math splits the paragraph. Text before it stays a paragraph, and
+                // text after it goes into a new paragraph, so no text is lost.
+                if let Some((text, links)) = paragraph.take() {
+                    let text = if paragraph_after_math {
+                        text.trim_start().to_owned()
+                    } else {
+                        text
+                    };
+                    if !text.trim().is_empty() {
+                        blocks.push(MarkdownBlock::Paragraph {
+                            text: strip_bidi_controls(&text),
+                            links,
+                        });
+                    }
+                    paragraph = Some((String::new(), Vec::new()));
+                    paragraph_after_math = true;
                 }
                 blocks.push(MarkdownBlock::MathBlock {
                     tex: strip_bidi_controls(tex.as_ref()),
@@ -1040,6 +1059,61 @@ mod tests {
         ] {
             assert_eq!(fence_lang_to_synthetic_path(lang), expected);
         }
+    }
+
+    #[test]
+    fn display_math_keeps_the_rest_of_its_paragraph() {
+        let parse = |input: &str| {
+            parse_markdown_blocks_with(input, "/tmp/repo", None, &mut |_: &str, _: &str| Vec::new())
+        };
+        let para = |text: &str, links: &[&str]| MarkdownBlock::Paragraph {
+            text: text.to_owned(),
+            links: links.iter().map(|l| (*l).to_owned()).collect(),
+        };
+        let math = |tex: &str| MarkdownBlock::MathBlock {
+            tex: tex.to_owned(),
+        };
+
+        assert_eq!(
+            parse("The value $$x$$ is positive.\n"),
+            vec![
+                para("The value ", &[]),
+                math("x"),
+                para("is positive.", &[])
+            ]
+        );
+        assert_eq!(
+            parse("a $$x$$ b $$y$$ c\n"),
+            vec![
+                para("a ", &[]),
+                math("x"),
+                para("b ", &[]),
+                math("y"),
+                para("c", &[])
+            ]
+        );
+        assert_eq!(
+            parse("See $$x$$ and [docs](https://example.com/a).\n"),
+            vec![
+                para("See ", &[]),
+                math("x"),
+                para("and docs.", &["https://example.com/a"])
+            ]
+        );
+        assert_eq!(
+            parse("See $$x$$ [](https://example.com/a)\n"),
+            vec![
+                para("See ", &[]),
+                math("x"),
+                para("", &["https://example.com/a"])
+            ]
+        );
+        // Display math alone, or at the end of a paragraph, adds no empty paragraph.
+        assert_eq!(parse("$$x$$\n"), vec![math("x")]);
+        assert_eq!(
+            parse("Energy: $$x$$\n"),
+            vec![para("Energy: ", &[]), math("x")]
+        );
     }
 
     #[test]
