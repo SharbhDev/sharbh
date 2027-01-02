@@ -599,6 +599,9 @@ pub fn execute_open_plan(
     output_format: &str,
     dispatch_to_daemon: bool,
 ) -> Result<ExitCode, String> {
+    if let Some(ref t) = opts.theme {
+        crate::validate_theme_slug(t)?;
+    }
     for target in &plan.targets {
         if let OpenTarget::LocalFile { path, .. } = target
             && let Err(msg) = validate_local_open_target(Path::new(path))
