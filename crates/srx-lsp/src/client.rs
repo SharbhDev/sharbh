@@ -1202,7 +1202,7 @@ impl<T: LspTransport> LspClient<T> {
                 },
                 "textDocument": {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
-                    "completion": { "completionItem": { "snippetSupport": true } },
+                    "completion": { "completionItem": { "snippetSupport": false } },
                     "signatureHelp": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "publishDiagnostics": {},
@@ -1782,9 +1782,13 @@ fn parse_completions(v: &Value) -> Vec<LspCompletionItem> {
                     .get("detail")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                // LSP 3.17: when `textEdit` is present, `insertText` is ignored. Both
+                // `TextEdit` and `InsertReplaceEdit` carry `newText`.
                 insert_text: item
-                    .get("insertText")
+                    .get("textEdit")
+                    .and_then(|edit| edit.get("newText"))
                     .and_then(Value::as_str)
+                    .or_else(|| item.get("insertText").and_then(Value::as_str))
                     .map(str::to_owned),
                 filter_text: item
                     .get("filterText")
