@@ -2289,15 +2289,19 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
     };
     for path in report.reaped_paths {
         let p = PathBuf::from(&path);
-        if is_turn_worktree(&runtime.orch.worktrees_dir, &p) {
-            // The lease row is already released above. Unlink the Git worktree
-            // too, not only its directory, so a crash leaves no dead entry in
-            // the Git worktree list. A turn worktree only ever comes from the
-            // primary workspace.
+        if !is_turn_worktree(&runtime.orch.worktrees_dir, &p) {
+            continue;
+        }
+        // The lease row is already released above. Route the folder through the
+        // one recovery function: it saves any unsaved edits of a crashed turn,
+        // notes the chat, and says whether to remove the folder or keep it. A
+        // turn worktree only ever comes from the primary workspace.
+        if recover_before_reclaim(runtime, &p, None) == Reclaim::Remove {
             remove_turn_worktree(runtime, &p, None);
         }
     }
     reap_orphan_turn_worktrees(runtime);
+    sweep_kept_markers(runtime);
 }
 
 /// Resets stale `"active"` turns left by a crashed `srxd`, appends an interruption note
@@ -2438,7 +2442,13 @@ fn reap_orphan_turn_worktrees(runtime: &DaemonRuntime) {
         if live.contains(&path_str) {
             continue;
         }
-        remove_turn_worktree(runtime, &path, None);
+        // An orphan turn folder has no live lease. It may hold the unsaved edits
+        // of a turn that never got a lease: a secondary workspace, or a crash
+        // between the worktree create and the lease write. Route it through the
+        // same recovery function, so these edits are saved or kept, not dropped.
+        if recover_before_reclaim(runtime, &path, None) == Reclaim::Remove {
+            remove_turn_worktree(runtime, &path, None);
+        }
     }
 }
 
@@ -2510,6 +2520,370 @@ fn unlink_turn_git_worktree(repo_root: &Path, path: &Path) {
     }
     if path.exists() {
         let _ = srx_sys::remove_dir_all_nofollow(path, "turn-worktree-delete");
+    }
+}
+
+/// Largest crash-recovery patch `srxd` writes before it removes a turn worktree.
+/// A larger diff keeps the worktree instead, so the size cap never loses work.
+const MAX_RECOVERED_PATCH_BYTES: usize = 64 * 1024 * 1024;
+/// Git's canonical empty-tree object. It is the base when a turn worktree has no commit.
+const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Outcome of the crash-recovery check of one leaked turn worktree.
+enum TurnRecovery {
+    /// The worktree holds no change; the caller removes it as before.
+    Clean,
+    /// The edits were saved and verified; the caller removes the worktree.
+    Saved {
+        patch: PathBuf,
+        session: Option<String>,
+        /// Set when the patch changes a file that a normal turn may not change.
+        protected: Option<String>,
+    },
+    /// The edits could not be saved safely; the caller keeps the worktree and
+    /// tells the user, in the chat, where the folder is.
+    Kept {
+        reason: String,
+        session: Option<String>,
+    },
+}
+
+/// Reports whether `run_root` is a Git working tree whose top level is itself, not
+/// a plain leftover folder nor a parent repository that only contains it.
+fn is_turn_git_worktree(run_root: &Path) -> bool {
+    // The leftover must be a Git working tree whose top level is this directory,
+    // not a plain leftover folder nor a parent repository that happens to contain it.
+    let Some(top) = git_output(run_root, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    let top = top.trim();
+    if top.is_empty() {
+        return false;
+    }
+    match (std::fs::canonicalize(run_root), std::fs::canonicalize(top)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Finds the commit a turn worktree grew from, so the recovery diff also carries a
+/// commit the agent made in the worktree, not only its uncommitted edits. It is the
+/// merge base of the primary `HEAD` and the turn branch. It falls back to the
+/// worktree `HEAD`, then to Git's empty tree when no commit exists.
+fn turn_fork_base(repo_root: &Path, run_root: &Path) -> String {
+    if let Some(name) = run_root.file_name().and_then(|n| n.to_str()) {
+        let branch = format!("task/{name}");
+        if let Some(mb) = git_output(repo_root, &["merge-base", "HEAD", branch.as_str()]) {
+            let mb = mb.trim();
+            if !mb.is_empty() {
+                return mb.to_owned();
+            }
+        }
+    }
+    if let Some(head) = git_output(run_root, &["rev-parse", "HEAD"]) {
+        let head = head.trim();
+        if !head.is_empty() {
+            return head.to_owned();
+        }
+    }
+    // The turn worktree has no commit to fork from (an unborn or empty repository).
+    // Use Git's empty tree, so a new file still reaches the saved patch and the
+    // leaked worktree is still removed instead of kept forever.
+    EMPTY_TREE_OID.to_owned()
+}
+
+/// Builds the crash-recovery diff of a turn worktree against `base`. The patch
+/// carries every change the agent made in the worktree: committed, staged,
+/// working-tree, new, and deleted files, with binary content and the executable
+/// mode bit. A path that `.gitignore` excludes stays out, as for a normal turn
+/// apply. `None` means git could not read the worktree; an empty result means the
+/// worktree matches its base.
+fn recovered_turn_diff(run_root: &Path, base: &str) -> Option<Vec<u8>> {
+    // Stage every change so a new or a deleted file also reaches the diff.
+    git_output(run_root, &["add", "-A"])?;
+    git_output_bytes(run_root, &["diff", "--cached", "--binary", base, "--"])
+}
+
+/// Returns the session that owns a turn worktree, through the orchestration
+/// worktree record and its owner file.
+fn worktree_session(runtime: &DaemonRuntime, run_root: &Path) -> Option<String> {
+    let run_root_str = run_root.to_string_lossy();
+    let rows = runtime.orch.worktree_list().ok()?;
+    let rec = rows.into_iter().find(|rec| rec.path == run_root_str)?;
+    runtime.orch.worktree_owner(&rec.id)
+}
+
+/// Runs one git command in `run_root` with a throwaway `GIT_INDEX_FILE`, so the
+/// verify never touches the worktree index. Returns whether git succeeded.
+fn git_ok_with_index(run_root: &Path, index: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(run_root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_INDEX_FILE", index)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Saves `diff` as a private patch linked to `session`, fsyncs it through the
+/// atomic writer, and verifies it applies onto `base` with `git apply --check`.
+/// It returns the patch path. Any failure returns `Err`, so the caller keeps the
+/// worktree. The file is `0600` and never lands inside the user repository.
+fn save_recovered_patch(
+    state_dir: &Path,
+    run_root: &Path,
+    base: &str,
+    session: Option<&str>,
+    slug: &str,
+    diff: &[u8],
+) -> Result<PathBuf, String> {
+    let bucket = match session {
+        Some(s)
+            if !s.is_empty()
+                && s.len() <= 64
+                && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') =>
+        {
+            s
+        }
+        _ => "unlinked",
+    };
+    let recovered = state_dir.join("recovered");
+    srx_sys::ensure_private_dir(&recovered, "recovered-root").map_err(|e| e.to_string())?;
+    let dir = recovered.join(bucket);
+    srx_sys::ensure_private_dir(&dir, "recovered-turn-dir").map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{slug}.patch"));
+    write_regular_atomic(&path, diff, "recovered-turn-patch").map_err(|e| e.to_string())?;
+    srx_sys::harden_regular_file_mode_0600(&path, "recovered-turn-patch")
+        .map_err(|e| e.to_string())?;
+    // Verify the patch rebuilds the edits on the base tree, through a throwaway
+    // index, so a patch that cannot apply never lets the worktree be removed.
+    let index = dir.join(format!(".verify-{slug}.idx"));
+    let _ = srx_sys::remove_regular_file_nofollow(&index, "recovered-turn-index");
+    let path_str = path.to_string_lossy().into_owned();
+    let verified = git_ok_with_index(run_root, &index, &["read-tree", base])
+        && git_ok_with_index(
+            run_root,
+            &index,
+            &[
+                "apply",
+                "--cached",
+                "--check",
+                "--binary",
+                "--",
+                path_str.as_str(),
+            ],
+        );
+    let _ = srx_sys::remove_regular_file_nofollow(&index, "recovered-turn-index");
+    if !verified {
+        let _ = srx_sys::remove_regular_file_nofollow(&path, "recovered-turn-patch");
+        return Err("the saved patch did not verify against the turn base".to_owned());
+    }
+    Ok(path)
+}
+
+/// Saves the unsaved edits of a leaked turn worktree before it is removed. It
+/// removes nothing; the caller acts on the [`TurnRecovery`] outcome.
+fn recover_turn_worktree(runtime: &DaemonRuntime, run_root: &Path) -> TurnRecovery {
+    let repo_root = runtime.config.workspace_root.as_path();
+    // A leftover that Git does not track as a worktree holds no recoverable turn
+    // edits. Remove it as before, rather than keep it forever.
+    if !is_turn_git_worktree(run_root) {
+        return TurnRecovery::Clean;
+    }
+    let session = worktree_session(runtime, run_root);
+    let base = turn_fork_base(repo_root, run_root);
+    let Some(diff) = recovered_turn_diff(run_root, &base) else {
+        return TurnRecovery::Kept {
+            reason: "git could not read the turn worktree".to_owned(),
+            session,
+        };
+    };
+    if !diff.iter().any(|b| !b.is_ascii_whitespace()) {
+        return TurnRecovery::Clean;
+    }
+    if diff.len() > MAX_RECOVERED_PATCH_BYTES {
+        return TurnRecovery::Kept {
+            reason: format!(
+                "the diff is {} bytes, over the {MAX_RECOVERED_PATCH_BYTES}-byte cap",
+                diff.len()
+            ),
+            session,
+        };
+    }
+    let slug = run_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("turn");
+    match save_recovered_patch(
+        &runtime.config.state_dir,
+        run_root,
+        &base,
+        session.as_deref(),
+        slug,
+        &diff,
+    ) {
+        Ok(patch) => TurnRecovery::Saved {
+            patch,
+            session,
+            protected: deny_protected_diff(&diff).err(),
+        },
+        Err(reason) => TurnRecovery::Kept { reason, session },
+    }
+}
+
+/// Builds the chat note that tells the user where the unsaved edits of a crashed
+/// turn are and the command that applies them. It carries no delete command.
+fn crash_recovery_note(
+    workspace: &Path,
+    patch: &Path,
+    applies_clean: bool,
+    protected: Option<&str>,
+) -> String {
+    let mut caveat = String::new();
+    if !applies_clean {
+        caveat.push_str("\nIt does not apply cleanly to your files as they are now.");
+    }
+    if let Some(reason) = protected {
+        // A normal turn refuses this edit, so the user must know before they apply it.
+        caveat.push_str(&format!(
+            "\nIt changes a file that srxd protects ({}). Read the patch before you apply it.",
+            reason.escape_debug()
+        ));
+    }
+    format!(
+        "The edits of this turn are not applied. The patch is at {}.{caveat}\nTo apply it, run: git -C {} apply {}",
+        patch.display(),
+        shell_single_quote(&workspace.to_string_lossy()),
+        shell_single_quote(&patch.to_string_lossy()),
+    )
+}
+
+/// Reports whether `patch` applies cleanly to the workspace as it is now, and writes
+/// nothing. `git apply` inside a repository resolves paths from the repository top
+/// level, so this also holds when `workspace` is a subfolder of the repository.
+fn patch_applies_to_workspace(workspace: &Path, patch: &Path) -> bool {
+    let patch_arg = patch.to_string_lossy();
+    git_output(
+        workspace,
+        &["apply", "--check", "--binary", patch_arg.as_ref()],
+    )
+    .is_some()
+}
+
+/// Note for a kept worktree: the edits are not applied and stay in the folder.
+fn kept_note(folder: &Path, reason: &str) -> String {
+    format!(
+        "The edits of this turn are not applied. srxd could not save them as a patch ({reason}), so it kept them in the worktree folder {}. Delete that folder when you no longer need the edits, and srxd forgets it at the next start.",
+        folder.display(),
+    )
+}
+
+/// What the caller does with a turn worktree after recovery.
+#[derive(PartialEq, Eq)]
+enum Reclaim {
+    /// Recovery saved the edits, or there were none; the caller removes the folder.
+    Remove,
+    /// The edits could not be saved; the caller leaves the folder in place.
+    Keep,
+}
+
+/// Path of the marker that records a kept turn worktree. It lives in the state
+/// folder, not inside the turn folder, so it outlives the folder and a later
+/// start can tell a kept folder from a fresh orphan and does not note it twice.
+fn kept_marker_path(state_dir: &Path, run_root: &Path) -> Option<PathBuf> {
+    let name = run_root.file_name().and_then(|n| n.to_str())?;
+    Some(state_dir.join("kept-turns").join(name))
+}
+
+/// Reports whether this turn worktree is already marked kept.
+fn kept_marker_present(state_dir: &Path, run_root: &Path) -> bool {
+    kept_marker_path(state_dir, run_root).is_some_and(|p| p.exists())
+}
+
+/// Marks a turn worktree kept, so a later start keeps the folder and does not
+/// recover or note it again.
+fn write_kept_marker(state_dir: &Path, run_root: &Path) {
+    let Some(p) = kept_marker_path(state_dir, run_root) else {
+        return;
+    };
+    if let Some(dir) = p.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&p, b"kept\n");
+}
+
+/// Removes kept-turn markers whose folder is gone, so the user clears a kept
+/// folder by deleting it and the marker set never grows without end.
+fn sweep_kept_markers(runtime: &DaemonRuntime) {
+    let dir = runtime.config.state_dir.join("kept-turns");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !runtime.orch.worktrees_dir.join(&name).exists() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Recovers a turn worktree that is about to be reclaimed, records the chat note,
+/// and tells the caller whether to remove the folder or keep it. Every path that
+/// reclaims a turn folder with possible unsaved edits goes through here: a reaped
+/// dead lease, an orphan folder with no live lease (a secondary workspace, or a
+/// crash between the worktree create and the lease write), and an agent process
+/// that died mid-turn. So a crash never discards the edits without a word, and a
+/// kept folder is noted only once. `known_session` names the session when the
+/// caller knows it (a live turn whose agent died); otherwise the owner is read
+/// from the worktree.
+fn recover_before_reclaim(
+    runtime: &DaemonRuntime,
+    run_root: &Path,
+    known_session: Option<&str>,
+) -> Reclaim {
+    if kept_marker_present(&runtime.config.state_dir, run_root) {
+        return Reclaim::Keep;
+    }
+    match recover_turn_worktree(runtime, run_root) {
+        TurnRecovery::Clean => Reclaim::Remove,
+        TurnRecovery::Saved {
+            patch,
+            session,
+            protected,
+        } => {
+            eprintln!(
+                "srxd: saved the unsaved edits of a crashed turn to {}",
+                patch.display()
+            );
+            let sid = known_session.map(str::to_owned).or(session);
+            if let Some(sid) = sid.as_deref() {
+                let workspace = runtime.resolve_session_workspace(sid);
+                let applies = patch_applies_to_workspace(&workspace, &patch);
+                runtime.record_crash_recovery_note(
+                    sid,
+                    &crash_recovery_note(&workspace, &patch, applies, protected.as_deref()),
+                );
+            }
+            Reclaim::Remove
+        }
+        TurnRecovery::Kept { reason, session } => {
+            eprintln!(
+                "srxd: kept the worktree {} with unsaved edits ({reason})",
+                run_root.display()
+            );
+            write_kept_marker(&runtime.config.state_dir, run_root);
+            let sid = known_session.map(str::to_owned).or(session);
+            if let Some(sid) = sid.as_deref() {
+                runtime.record_crash_recovery_note(sid, &kept_note(run_root, &reason));
+            }
+            Reclaim::Keep
+        }
     }
 }
 
@@ -2996,14 +3370,22 @@ impl DaemonRuntime {
                 if let Some(plan) = lazy_plan.as_ref()
                     && plan.path.is_dir()
                 {
-                    if plan.same_primary {
-                        remove_turn_worktree(
-                            self,
-                            &plan.path,
-                            lazy_lease.lock().ok().and_then(|slot| *slot),
-                        );
-                    } else {
-                        SecondaryWorktreeGuard::remove_now(&plan.workspace, &plan.path);
+                    // The agent process died mid-turn. The turn folder may hold
+                    // unsaved edits. Route it through the one recovery function
+                    // before removal, so a killed agent never discards the work
+                    // without a word, then do the context-specific removal only
+                    // when recovery says the folder is safe to remove.
+                    if recover_before_reclaim(self, &plan.path, Some(session_id)) == Reclaim::Remove
+                    {
+                        if plan.same_primary {
+                            remove_turn_worktree(
+                                self,
+                                &plan.path,
+                                lazy_lease.lock().ok().and_then(|slot| *slot),
+                            );
+                        } else {
+                            SecondaryWorktreeGuard::remove_now(&plan.workspace, &plan.path);
+                        }
                     }
                 }
                 write_flag(&dir.join("bucket"), "failed")?;
@@ -4613,6 +4995,402 @@ mod tests {
         read_vault_credential, saved_mode_is_offline, transport_detail,
     };
     use std::fs;
+
+    fn rgit(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .map(|o| {
+                (
+                    o.status.success(),
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                )
+            })
+            .unwrap_or((false, String::new()))
+    }
+
+    /// Builds a runtime with a real Git workspace and one turn worktree under the
+    /// managed worktrees directory, on branch `task/<slug>`, seeded from `HEAD`.
+    /// Returns `None` when git is missing, so the test skips.
+    fn recovery_fixture(
+        slug: &str,
+    ) -> Option<(std::path::PathBuf, crate::DaemonRuntime, std::path::PathBuf)> {
+        let base = std::env::temp_dir().join(format!("srxd-recover-{}", uuid::Uuid::now_v7()));
+        let state = base.join("state");
+        let ws = base.join("ws");
+        fs::create_dir_all(&state).ok();
+        fs::create_dir_all(&ws).ok();
+        if !rgit(&ws, &["init", "-q"]).0 {
+            let _ = fs::remove_dir_all(&base);
+            return None;
+        }
+        rgit(&ws, &["config", "user.email", "t@e.x"]);
+        rgit(&ws, &["config", "user.name", "t"]);
+        fs::write(ws.join("a.txt"), "one\ntwo\n").ok();
+        fs::write(ws.join("gone.txt"), "remove me\n").ok();
+        fs::write(ws.join("mode.sh"), "echo hi\n").ok();
+        rgit(&ws, &["add", "-A"]);
+        rgit(&ws, &["commit", "-qm", "base"]);
+        let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(state, ws.clone()))
+            .unwrap_or_else(|e| panic!("runtime: {e}"));
+        let run = rt.orch.worktrees_dir.join(slug);
+        let run_str = run.to_string_lossy().into_owned();
+        if !rgit(
+            &ws,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("task/{slug}"),
+                &run_str,
+                "HEAD",
+            ],
+        )
+        .0
+        {
+            let _ = fs::remove_dir_all(&base);
+            return None;
+        }
+        Some((base, rt, run))
+    }
+
+    fn insert_dead_lease(rt: &crate::DaemonRuntime, path: &std::path::Path) {
+        let mut lease = [0u8; 16];
+        lease[0] = 0xAB;
+        lease[15] = 0xCD;
+        let db = rt
+            .kernel_db
+            .lock()
+            .unwrap_or_else(|_| panic!("kernel lock"));
+        db.acquire_worktree_lease(
+            lease,
+            2_000_000_000,
+            1,
+            &path.to_string_lossy(),
+            srx_sys::OsClock::now_ns(&srx_sys::SystemClock),
+        )
+        .unwrap_or_else(|e| panic!("lease: {e}"));
+    }
+
+    fn first_recovered_patch(rt: &crate::DaemonRuntime) -> Option<std::path::PathBuf> {
+        let recovered = rt.config.state_dir.join("recovered");
+        let rd = fs::read_dir(&recovered).ok()?;
+        for bucket in rd.flatten() {
+            if let Ok(files) = fs::read_dir(bucket.path()) {
+                for f in files.flatten() {
+                    if f.path().extension().and_then(|e| e.to_str()) == Some("patch") {
+                        return Some(f.path());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn reap_saves_a_crashed_turn_patch_before_it_removes_the_worktree() {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-0123456789ab") else {
+            return;
+        };
+        fs::write(run.join("a.txt"), "one\nEDIT\n").ok();
+        fs::write(run.join("new.txt"), "brand new\n").ok();
+        fs::remove_file(run.join("gone.txt")).ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(run.join("mode.sh"), fs::Permissions::from_mode(0o755));
+        }
+        rgit(&run, &["add", "-A"]);
+        rgit(&run, &["commit", "-qm", "agent work"]);
+        fs::write(run.join("after.txt"), "uncommitted after commit\n").ok();
+
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+
+        assert!(!run.exists(), "worktree kept: {}", run.display());
+        let patch =
+            first_recovered_patch(&rt).unwrap_or_else(|| panic!("no recovered patch was saved"));
+        assert!(
+            !patch.starts_with(&rt.config.workspace_root),
+            "patch inside the user repo: {}",
+            patch.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&patch)
+                .map(|m| m.permissions().mode() & 0o777)
+                .unwrap_or(0);
+            assert_eq!(mode, 0o600, "patch is not private");
+        }
+
+        // Apply the saved patch onto a fresh checkout of the base; compare bytes.
+        let check = base.join("check");
+        fs::create_dir_all(&check).ok();
+        assert!(rgit(&check, &["init", "-q"]).0);
+        rgit(&check, &["config", "user.email", "t@e.x"]);
+        rgit(&check, &["config", "user.name", "t"]);
+        assert!(
+            rgit(
+                &check,
+                &[
+                    "fetch",
+                    "-q",
+                    &rt.config.workspace_root.to_string_lossy(),
+                    "HEAD",
+                ],
+            )
+            .0
+        );
+        assert!(rgit(&check, &["checkout", "-q", "FETCH_HEAD"]).0);
+        assert!(
+            rgit(&check, &["apply", "--binary", &patch.to_string_lossy()]).0,
+            "saved patch did not apply to the base"
+        );
+        assert_eq!(
+            fs::read(check.join("a.txt")).unwrap_or_default(),
+            b"one\nEDIT\n"
+        );
+        assert_eq!(
+            fs::read(check.join("new.txt")).unwrap_or_default(),
+            b"brand new\n"
+        );
+        assert_eq!(
+            fs::read(check.join("after.txt")).unwrap_or_default(),
+            b"uncommitted after commit\n"
+        );
+        assert!(!check.join("gone.txt").exists(), "delete not captured");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = fs::metadata(check.join("mode.sh"))
+                .map(|m| m.permissions().mode() & 0o111)
+                .unwrap_or(0);
+            assert_eq!(m, 0o111, "executable mode not captured");
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_removes_a_clean_turn_worktree_and_saves_no_patch() {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-abcdef012345") else {
+            return;
+        };
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+        assert!(!run.exists(), "clean worktree kept");
+        assert!(
+            first_recovered_patch(&rt).is_none(),
+            "a clean turn saved a patch"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_removes_a_turn_leftover_that_is_not_a_git_worktree() {
+        // A non-Git workspace leaves the turn folder as a plain directory. Git can
+        // not read it, so there are no recoverable turn edits. The reaper must
+        // still remove it, never keep it forever.
+        let Some((base, rt, _run)) = recovery_fixture("cuj1-abcdef012345") else {
+            return;
+        };
+        let plain = rt.orch.worktrees_dir.join("cuj1-0123456789ab");
+        fs::create_dir_all(&plain).ok();
+        fs::write(plain.join("draft.txt"), "uncommitted").ok();
+        insert_dead_lease(&rt, &plain);
+        super::reap_worktree_leases(&rt);
+        assert!(!plain.exists(), "non-git turn leftover must be removed");
+        assert!(
+            first_recovered_patch(&rt).is_none(),
+            "a non-git leftover saved a patch"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_patch_leaves_out_an_ignored_file() {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-0a1b2c3d4e5f") else {
+            return;
+        };
+        fs::write(run.join(".gitignore"), "ignored.log\n").ok();
+        fs::write(run.join("ignored.log"), "SECRET-IGNORED\n").ok();
+        fs::write(run.join("a.txt"), "one\nkept-edit\n").ok();
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+        let patch =
+            first_recovered_patch(&rt).unwrap_or_else(|| panic!("no recovered patch was saved"));
+        let bytes = fs::read(&patch).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("a.txt"), "the real edit is missing");
+        assert!(
+            !text.contains("SECRET-IGNORED"),
+            "an ignored file leaked into the patch"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_keeps_the_worktree_when_the_patch_cannot_be_saved() {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-112233445566") else {
+            return;
+        };
+        fs::write(run.join("a.txt"), "one\nEDIT\n").ok();
+        // Block the save: make the recovered directory path a regular file.
+        fs::write(rt.config.state_dir.join("recovered"), "x").ok();
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+        assert!(run.exists(), "worktree removed despite a failed save");
+        assert!(
+            run.join("a.txt").exists(),
+            "the edits were lost despite a failed save"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_kept_worktree_survives_later_starts_and_recovers_only_once() {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-778899aabbcc") else {
+            return;
+        };
+        fs::write(run.join("a.txt"), "one\nEDIT\n").ok();
+        // Block every patch save, so the first start takes the Kept path and
+        // writes a kept marker in the state folder.
+        fs::write(rt.config.state_dir.join("recovered"), "x").ok();
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+        assert!(run.exists(), "kept worktree removed on the first start");
+        let marker = rt
+            .config
+            .state_dir
+            .join("kept-turns")
+            .join("cuj1-778899aabbcc");
+        assert!(marker.exists(), "no kept marker after the first start");
+        // The marker lives in the state folder, not inside the turn folder.
+        assert!(
+            marker.starts_with(&rt.config.state_dir),
+            "the marker is not under the state folder"
+        );
+        assert!(
+            !marker.starts_with(&run),
+            "the marker was written inside the turn folder"
+        );
+
+        // Unblock the save, then start twice more. A kept turn must not re-enter
+        // recovery, so no patch appears and the folder and its edits still stand.
+        fs::remove_file(rt.config.state_dir.join("recovered")).ok();
+        super::reap_worktree_leases(&rt);
+        super::reap_worktree_leases(&rt);
+        assert!(run.exists(), "kept worktree removed on a later start");
+        assert!(
+            run.join("a.txt").exists(),
+            "kept edits lost on a later start"
+        );
+        assert!(
+            first_recovered_patch(&rt).is_none(),
+            "a kept turn recovered again on a later start"
+        );
+
+        // The user clears it by deleting the folder. The next sweep forgets the
+        // marker, so the kept-turn marker set does not grow without end.
+        let _ = fs::remove_dir_all(&run);
+        super::sweep_kept_markers(&rt);
+        assert!(
+            !marker.exists(),
+            "the sweep kept a marker whose folder is gone"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_never_touches_a_worktree_outside_the_turn_guard() {
+        let Some((base, rt, _run)) = recovery_fixture("cuj1-778899aabbcc") else {
+            return;
+        };
+        let user = rt.orch.worktrees_dir.join("myfeature");
+        let user_str = user.to_string_lossy().into_owned();
+        assert!(
+            rgit(
+                &rt.config.workspace_root,
+                &["worktree", "add", "-q", &user_str, "HEAD"],
+            )
+            .0
+        );
+        fs::write(user.join("user-work.txt"), "precious\n").ok();
+        insert_dead_lease(&rt, &user);
+        super::reap_worktree_leases(&rt);
+        assert!(
+            user.join("user-work.txt").exists(),
+            "a worktree outside the turn guard was harmed"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crash_recovery_note_gives_an_apply_command_and_no_delete_command() {
+        let note = super::crash_recovery_note(
+            std::path::Path::new("/ws"),
+            std::path::Path::new("/s/recovered/x/cuj1-0123456789ab.patch"),
+            true,
+            None,
+        );
+        assert!(note.contains("not applied"), "{note}");
+        assert!(
+            note.contains("git -C '/ws' apply '/s/recovered/x/cuj1-0123456789ab.patch'"),
+            "{note}"
+        );
+        assert!(
+            !note.to_lowercase().contains("rm "),
+            "the note carries a delete command: {note}"
+        );
+        assert!(!note.contains("worktree remove"), "{note}");
+        // When the patch may not apply cleanly, the note says so and still names it.
+        let dirty = super::crash_recovery_note(
+            std::path::Path::new("/ws"),
+            std::path::Path::new("/s/recovered/x/cuj1-0123456789ab.patch"),
+            false,
+            None,
+        );
+        assert!(dirty.contains("not apply cleanly"), "{dirty}");
+        let guarded = super::crash_recovery_note(
+            std::path::Path::new("/ws"),
+            std::path::Path::new("/s/p.patch"),
+            true,
+            Some("protected path: .github/workflows/ci.yml"),
+        );
+        assert!(
+            guarded.contains(".github/workflows/ci.yml") && guarded.contains("Read the patch"),
+            "{guarded}"
+        );
+        assert!(
+            dirty.contains("apply '/s/recovered/x/cuj1-0123456789ab.patch'"),
+            "{dirty}"
+        );
+    }
+
+    #[test]
+    fn kept_note_names_the_folder_and_carries_no_delete_command() {
+        let note = super::kept_note(
+            std::path::Path::new("/s/worktrees/cuj1-0123456789ab"),
+            "the diff is 99999999 bytes, over the cap",
+        );
+        assert!(note.contains("not applied"), "{note}");
+        assert!(note.contains("/s/worktrees/cuj1-0123456789ab"), "{note}");
+        // The note tells the person how to get rid of the folder: delete it.
+        assert!(note.to_lowercase().contains("delete"), "{note}");
+        // It carries plain guidance, not a shell command to run.
+        assert!(
+            !note.to_lowercase().contains("rm "),
+            "the note carries a delete command: {note}"
+        );
+        assert!(!note.contains("worktree remove"), "{note}");
+    }
 
     #[test]
     fn model_failure_note_maps_fixed_prefixes_to_short_messages() {

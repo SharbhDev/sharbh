@@ -773,6 +773,49 @@ impl DaemonRuntime {
         }
     }
 
+    /// Appends an assistant note to a session after a crashed turn, so the chat
+    /// shows that the edits were not applied and where the patch is. Best effort:
+    /// a failure is ignored, because the patch is already saved and its path is
+    /// logged, so a failure here never loses the work.
+    pub(crate) fn record_crash_recovery_note(&self, session_id: &str, content: &str) {
+        let Ok(sid) = parse_uuid16(session_id, "session_id") else {
+            return;
+        };
+        let (parent, next_turn) = {
+            let Ok(db) = self.kernel_db.lock() else {
+                return;
+            };
+            if !matches!(db.get_chat_session(sid), Ok(Some(_))) {
+                return;
+            }
+            let nodes = db.list_session_nodes(sid).unwrap_or_default();
+            let next = nodes.last().map_or(0, |n| n.turn_index.saturating_add(1));
+            let parent = nodes.last().map(|n| n.node_id);
+            (parent, next)
+        };
+        let Ok(cas) = self.write_chat_cas(&StoredNodePayload {
+            role: "assistant".to_owned(),
+            content: content.to_owned(),
+            model_id: None,
+            reasoning: Some("crash recovery".to_owned()),
+        }) else {
+            return;
+        };
+        let node_id = *uuid::Uuid::now_v7().as_bytes();
+        if let Ok(db) = self.kernel_db.lock() {
+            let _ = db.append_session_node(
+                node_id,
+                sid,
+                parent,
+                next_turn,
+                2,
+                false,
+                cas,
+                SystemClock.now_ns(),
+            );
+        }
+    }
+
     fn append_oc_audit(&self, actor: &str, event: &str, detail_jcs: &str) {
         let now_ns = SystemClock.now_ns();
         let seq = self.next_audit_seq.fetch_add(1, Ordering::AcqRel);

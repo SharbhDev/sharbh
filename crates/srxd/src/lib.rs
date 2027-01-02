@@ -2142,8 +2142,9 @@ impl DaemonRuntime {
             liveness_cache: Mutex::new(LivenessCache::default()),
             restore_keys: restore::os_restore_keys(),
         };
-        cuj1::reap_worktree_leases(&runtime);
+        // First the note that the turn stopped, then the note about its saved edits.
         let _ = cuj1::recover_stale_turns_on_startup(&runtime);
+        cuj1::reap_worktree_leases(&runtime);
         twin::reap_stale_runtime_twins(&runtime);
         let init_spec_frozen = runtime
             .kernel_db

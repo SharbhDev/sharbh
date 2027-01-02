@@ -752,7 +752,7 @@ impl OrchestrationStore {
         Ok(())
     }
 
-    fn worktree_owner(&self, worktree_id: &str) -> Option<String> {
+    pub(crate) fn worktree_owner(&self, worktree_id: &str) -> Option<String> {
         let path = self.state_root().join("worktree-owners").join(worktree_id);
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
