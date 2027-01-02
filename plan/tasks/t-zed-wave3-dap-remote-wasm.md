@@ -25,9 +25,9 @@ spec = "features/freeze.md"
 
 The [Zed runtime model](../../crates/srx-ui/src/zed_runtime.rs) and [SSH adapter](../../crates/srx-remote/src/ssh.rs) do not establish live debug, remote, and plugin paths.
 
-The interactive REPL runs selections and fenced cells inside a trust-gated, confined `srxd` PTY and displays live output (`e2e_interactive_repl_runs_selection_in_confined_pty_and_shows_output`).
+The interactive REPL runs selections and fenced cells inside a trust-gated, confined `srxd` PTY and displays live output (`e2e_interactive_repl_runs_selection_in_confined_pty_and_shows_output`). [ADR-0007](../../adr/0007-sandbox.md) and [roadmap.md](../../design/roadmap.md) align the signed `WASI 0.3` plugin gate to `v0.4.0` (`L4`). Closed gap: [#1536](https://github.com/Tantrh/sharbh/issues/1536).
 
-Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1546](https://github.com/Tantrh/sharbh/issues/1546), [#1547](https://github.com/Tantrh/sharbh/issues/1547).
+Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1546](https://github.com/Tantrh/sharbh/issues/1546), [#1547](https://github.com/Tantrh/sharbh/issues/1547).
 
 ## Scope
 

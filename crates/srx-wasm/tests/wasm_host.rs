@@ -3281,3 +3281,116 @@ fn invoke_with_dispatcher_drops_registry_lock_before_host_callback()
     assert!(!host.is_loaded("acme/reentrant"));
     Ok(())
 }
+
+#[test]
+fn signed_sample_wasi03_plugin_runs_with_capability_checks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+    let pk = sk.verifying_key().to_bytes();
+    let wasm = digest_clock_event_probe_wasm();
+    let digest = sha256(&wasm);
+    let build_v2_manifest = |id: &str, caps: Vec<WitCapability>| PluginManifest {
+        plugin_id: id.to_owned(),
+        version: "2.0.0".to_owned(),
+        wit_world: "sharbh:core/tool-provider@2.0.0".to_owned(),
+        wasm_sha256: digest,
+        declared_capabilities: caps,
+        limits: ExtensionLimits::default(),
+        sigstore_pin: SigstorePin {
+            oidc_issuer: "https://token.actions.githubusercontent.com".to_owned(),
+            subject: "repo:Tantrh/plugins".to_owned(),
+            repo_uri: "https://github.com/Tantrh/plugins".to_owned(),
+            expected_sha256: digest,
+        },
+        signer_public_key: [0u8; 32],
+        signature: Vec::new(),
+    };
+
+    let host = SandboxedWasmHost::new(vec![pk]);
+
+    // 1. Tampered Ed25519 signature fails closed.
+    let mut tampered = build_v2_manifest(
+        "acme/sample-wasi03",
+        vec![
+            WitCapability::BlobRead,
+            WitCapability::ClockRead,
+            WitCapability::EventEmit,
+        ],
+    );
+    sign_plugin_manifest(&mut tampered, &sk)?;
+    if let Some(first) = tampered.signature.first_mut() {
+        *first ^= 0x01;
+    }
+    assert!(matches!(
+        host.verify_and_load_manifest_and_wasm(&tampered, &wasm),
+        Err(WasmError::SignatureVerificationFailed(_))
+    ));
+
+    // 2. Signed manifest omitting ClockRead fails closed on capability check.
+    let mut missing_cap = build_v2_manifest(
+        "acme/sample-wasi03-noclock",
+        vec![WitCapability::BlobRead, WitCapability::EventEmit],
+    );
+    sign_plugin_manifest(&mut missing_cap, &sk)?;
+    assert!(matches!(
+        host.verify_and_load_manifest_and_wasm(&missing_cap, &wasm),
+        Err(WasmError::UndeclaredCapability(_))
+    ));
+
+    // 3. Valid signed sample WASI 0.3 plugin loads cleanly.
+    let mut valid = build_v2_manifest(
+        "acme/sample-wasi03",
+        vec![
+            WitCapability::BlobRead,
+            WitCapability::ClockRead,
+            WitCapability::EventEmit,
+        ],
+    );
+    sign_plugin_manifest(&mut valid, &sk)?;
+    assert_eq!(
+        host.verify_and_load_manifest_and_wasm(&valid, &wasm)?,
+        "acme/sample-wasi03"
+    );
+
+    let mut cas_table = srx_wasm::InvocationCasHandleTable::new();
+    let payload = b"sample.evt{\"msg\":\"tok ghp_abcdefghijklmnopqrstuvwxyz0123456789\"}";
+    let handle = cas_table.create_handle(payload.to_vec())?;
+    let mut events = srx_wasm::InvocationEventLog::new();
+    let gate = Arc::new(srx_wasm::FailClosedPolicyGate);
+    let call = ExtensionCall {
+        extension_id: "acme/sample-wasi03".to_owned(),
+        cas_digest: digest,
+        export_name: "run".to_owned(),
+        payload: serde_json::to_vec(&vec![handle.handle_id as i32])?,
+        limits: ExtensionLimits::default(),
+        pin: valid.sigstore_pin.clone(),
+    };
+
+    #[cfg(feature = "aot-wasmtime")]
+    {
+        assert_eq!(srx_wasm::WASMTIME_LTS_BASELINE, "52.0.1");
+        assert_eq!(
+            srx_wasm::CwasmCacheKey::for_current_host(&wasm).wasmtime_version,
+            "52.0.1"
+        );
+        let raw = host.invoke_v2_with_events(&call, &mut cas_table, &mut events, gate)?;
+        let out: Value = serde_json::from_slice(&raw)?;
+        assert!(out["values"].is_array());
+        assert!(out["fuel_used"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(events.len(), 1);
+        let ev = &events.events()[0];
+        assert_eq!(ev.topic, "sample.evt");
+        assert!(!ev.payload_json.contains("ghp_"));
+        assert!(ev.redacted_hits >= 1);
+    }
+    #[cfg(not(feature = "aot-wasmtime"))]
+    {
+        // Default zero-wasmtime host fails closed for unbacked v2 host imports.
+        assert!(matches!(
+            host.invoke_v2_with_events(&call, &mut cas_table, &mut events, gate),
+            Err(WasmError::UndeclaredCapability(_))
+        ));
+    }
+
+    Ok(())
+}

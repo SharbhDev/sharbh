@@ -145,6 +145,7 @@ Each count is cumulative from `0A` to the column. `srx-proxy` and `srx-jail` com
 ### `v0.4.0` (`L4` — +10 = 44 Crates)
 
 * Ships voice, webview, bots, computer use, ONNX, WASM/WIT, cluster, design, and drive.
+* Enforces the signed `WASI 0.3` plugin release gate (`srx-wasm` default pure-Rust host and optional `wasmtime 52.0.1` `aot-wasmtime`) per [ADR-0007](../adr/0007-sandbox.md).
 * `cargo tree` keeps Kubernetes crates inside `srx-cluster`.
 
 ### Multi-Protocol Live Runtime Status ([ADR-0035](../adr/0035-protocols.md))

@@ -723,7 +723,7 @@ return a;
 
         let mut bad_bindings = base_ckpt;
         bad_bindings.active_bindings = 0;
-        for slot in 0..=(limits.max_bindings as u32) {
+        for slot in 0..=limits.max_bindings {
             bad_bindings
                 .plan_slots
                 .insert(slot, TaggedVal::clean(crate::ptc::stdlib::VmVal::Null));

@@ -335,7 +335,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0004](./adr/0004-buffer.md) | Text Buffer Line | `srx-editor` text storage and offset conversions |
 | [ADR-0005](./adr/0005-vt.md) | VT Parser Backend | `srx-pty` `VtBackend` trait and terminal escape parsing |
 | [ADR-0006](./adr/0006-transport.md) | Agent Runtime and LLM Transport | `srx-agent` loop and `srx-llm` `LlmTransport` |
-| [ADR-0007](./adr/0007-sandbox.md) | PTC and Extension Boundary | `v0.1.0` `0G` pure-Rust `srx-wasm`/`srx-wit` (`sharbh:core@1.0.0`), deferred `v0.4.0` `wasmtime >= 48.0.12` LTS AOT (`sharbh:core@2.0.0`), and `srx-policy` (`Cedar`, zero `OPA`/`Z3`). |
+| [ADR-0007](./adr/0007-sandbox.md) | PTC and Extension Boundary | `v0.4.0` `L4` `srx-wasm`/`srx-wit` signed `WASI 0.3` plugin host (zero-`wasmtime` pure-Rust default host and optional `wasmtime = "=52.0.1"` `aot-wasmtime`), `sharbh:core@1.0.0`/`@2.0.0`, and `srx-policy` (`Cedar`, zero `OPA`/`Z3`). |
 | [ADR-0008](./adr/0008-microvm.md) | Cross-Platform MicroVM Sandbox Interop | Optional out-of-process `Tier1MicroVm` `SandboxProvider` using `microsoft/nvx` (`MIT`, `Interop`) on Windows WHP and Linux KVM. |
 | [ADR-0009](./adr/0009-shulini.md) | Two-Track Architecture (Track A Baseline and Track B Shulini) | Track A Rust baseline isolation and excluded Track B (`srx-sn`, `srx-sbc`, `Shulini`, `Pratyangira`) |
 | [ADR-0010](./adr/0010-pqc.md) | Track A Post-Quantum Cryptography Trust Plane | Track A hybrid PQC TLS 1.3 (`X25519MLKEM768`), external non-LTO `srx-pqc-sys` archive, `srx-policy`/`srx-relay`/`srx-sandbox` trust-plane boundaries, and `G17.1`–`G17.7` |

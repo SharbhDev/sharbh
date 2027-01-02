@@ -5,7 +5,7 @@
 * **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Date:** 2026-12-19
-* **Scope:** `v0.1.0` `0G` pure-Rust `srx-wasm`/`srx-wit` (`sharbh:core@1.0.0`), deferred `v0.4.0` `wasmtime >= 48.0.12` LTS AOT (`sharbh:core@2.0.0`), and `srx-policy` (`Cedar`, zero `OPA`/`Z3`).
+* **Scope:** `v0.4.0` `L4` `srx-wasm`/`srx-wit` signed `WASI 0.3` plugin host (zero-`wasmtime` pure-Rust default host and optional `wasmtime = "=52.0.1"` `aot-wasmtime`), `sharbh:core@1.0.0`/`@2.0.0`, and `srx-policy` (`Cedar`, zero `OPA`/`Z3`).
 
 ## Context
 
@@ -74,12 +74,23 @@ Sharbh may author a first-party pure-Rust typed `srx-ptc` bytecode interpreter b
 
 ## Addendum (`2026-12-27`, `FF-172`)
 
-`crates/srx-wasm` now ships an optional `--features aot-wasmtime` backend pinned to `wasmtime = "=48.0.12"` under `#![forbid(unsafe_code)]`:
+`crates/srx-wasm` now ships an optional `--features aot-wasmtime` backend pinned to `wasmtime = "=52.0.1"` (upgraded from `48.0.12`) under `#![forbid(unsafe_code)]`:
 
 * Enables `epoch_interruption`, `trigger_crl_revoke_interrupt`, and `Trap::Interrupt => WasmError::Timeout` for prompt CRL revocation.
 * Persists ephemeral `0600` `.cwasm` cache files while lockfiles pin portable `.wasm` digests only.
 * Adds `InvocationCasHandleTable` (`64` handles, `32 KiB` chunks) and `InvocationEventLog` (`64` events, `4 KiB` payloads, sanitize-before-redact).
 * Binds capability-gated `sharbh:core@2.0.0` (`cas-store`, 4-state `policy-gate`, `event-stream`) and `wasi:clocks/monotonic-clock@0.3.0` via `SandboxedWasmHost::invoke_v2_with_events`.
+
+## Addendum (`2027-01-02`, `#1536` `WASI 0.3` Gate Resolution)
+
+`ADR-0007` and [design/roadmap.md](../design/roadmap.md) agree on the release boundary per [ADR-0040](./0040-convergence.md):
+
+* `v0.1.0` ships the `21` `L0+L1` crates with zero `srx-wasm` or `srx-wit` linkage.
+* The signed `WASI 0.3` plugin release gate moves to `v0.4.0` (`L4`) with `srx-wasm` and `srx-wit`.
+* `crates/srx-wasm` enforces `Ed25519` manifest signatures, offline Sigstore bundles, CRL checks, and declared WIT capabilities.
+* Default builds use the pure-Rust host (`wasmparser =0.254.2`, zero `wasmtime` linkage) and fail closed on unbacked `v2` host imports.
+* Optional `--features aot-wasmtime` uses `wasmtime = "=52.0.1"` under `#![forbid(unsafe_code)]` for `wasi:clocks/monotonic-clock@0.3.0` and `sharbh:core@2.0.0` host imports.
+* `wasmtime` stays inside `srx-wasm` and outside `srxd`, `srx-editor`, and `srx-web`.
 
 ## Exit Trigger
 

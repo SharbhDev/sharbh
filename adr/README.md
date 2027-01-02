@@ -19,7 +19,7 @@ These records lock Sharbh's foundation crates and runtime boundaries. Each recor
 | [ADR-0004](./0004-buffer.md) | Text Buffer Line | **Accepted** | `srx-editor` text storage and offset conversions |
 | [ADR-0005](./0005-vt.md) | VT Parser Backend | **Accepted** | `srx-pty` `VtBackend` trait and terminal escape parsing |
 | [ADR-0006](./0006-transport.md) | Agent Runtime and LLM Transport | **Accepted** | `srx-agent` loop and `srx-llm` `LlmTransport` |
-| [ADR-0007](./0007-sandbox.md) | PTC and Extension Boundary | **Accepted** | `v0.1.0` `0G` pure-Rust `srx-wasm`/`srx-wit` (`sharbh:core@1.0.0`), deferred `v0.4.0` `wasmtime >= 48.0.12` LTS AOT (`sharbh:core@2.0.0`), and `srx-policy` (`Cedar`, zero `OPA`/`Z3`). |
+| [ADR-0007](./0007-sandbox.md) | PTC and Extension Boundary | **Accepted** | `v0.4.0` `L4` `srx-wasm`/`srx-wit` signed `WASI 0.3` plugin host (zero-`wasmtime` pure-Rust default host and optional `wasmtime = "=52.0.1"` `aot-wasmtime`), `sharbh:core@1.0.0`/`@2.0.0`, and `srx-policy` (`Cedar`, zero `OPA`/`Z3`). |
 | [ADR-0008](./0008-microvm.md) | Cross-Platform MicroVM Sandbox Interop | **Accepted** | Optional out-of-process `Tier1MicroVm` `SandboxProvider` using `microsoft/nvx` (`MIT`, `Interop`) on Windows WHP and Linux KVM. |
 | [ADR-0009](./0009-shulini.md) | Two-Track Architecture (Track A Baseline and Track B Shulini) | **Accepted** | Track A Rust baseline isolation and excluded Track B (`srx-sn`, `srx-sbc`, `Shulini`, `Pratyangira`) |
 | [ADR-0010](./0010-pqc.md) | Track A Post-Quantum Cryptography Trust Plane | **Accepted** | Track A hybrid PQC TLS 1.3 (`X25519MLKEM768`), external non-LTO `srx-pqc-sys` archive, `srx-policy`/`srx-relay`/`srx-sandbox` trust-plane boundaries, and `G17.1`–`G17.7` |

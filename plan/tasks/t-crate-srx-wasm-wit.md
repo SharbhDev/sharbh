@@ -23,9 +23,9 @@ spec = "specs/sandbox.md"
 
 ## Status Evidence
 
-The [WASI module](../../crates/srx-wasm/src/module.rs) and [WIT crate](../../crates/srx-wit/src/lib.rs) do not establish the required default host and generated bindings.
+The [WASI module](../../crates/srx-wasm/src/module.rs) and [WIT crate](../../crates/srx-wit/src/lib.rs) do not establish the required default host and generated bindings. [ADR-0007](../../adr/0007-sandbox.md) and [roadmap.md](../../design/roadmap.md) align the signed `WASI 0.3` plugin release gate to `v0.4.0` (`L4`). `crates/srx-wasm/src/aot.rs` pins `wasmtime` `52.0.1`, and `signed_sample_wasi03_plugin_runs_with_capability_checks` verifies signed plugin execution with capability checks. Closed gap: [#1536](https://github.com/Tantrh/sharbh/issues/1536).
 
-Open gaps: [#1536](https://github.com/Tantrh/sharbh/issues/1536), [#1537](https://github.com/Tantrh/sharbh/issues/1537).
+Open gaps: [#1537](https://github.com/Tantrh/sharbh/issues/1537).
 
 ## Scope
 

@@ -1,4 +1,4 @@
-//! Optional `v0.4.0` `wasmtime` 48 LTS AOT execution backend (`FF-172`, `ADR-0015`, `ADR-0007`).
+//! Optional `v0.4.0` `wasmtime` 52.0.1 AOT execution backend (`FF-172`, `ADR-0015`, `ADR-0007`).
 //!
 //! Uses strictly safe `wasmtime` APIs (`#![forbid(unsafe_code)]`) with fuel metering,
 //! bounded `StoreLimits`, zero ambient host/WASI imports, portable-`.wasm`-only lockfile
@@ -23,8 +23,8 @@ use wasmtime::{
     Val, ValType,
 };
 
-/// Pinned `wasmtime` LTS baseline version (`ADR-0015`, `FF-172`).
-pub const WASMTIME_LTS_BASELINE: &str = "48.0.12";
+/// Pinned `wasmtime` version matching `Cargo.toml` (`ADR-0007`, `ADR-0015`, `FF-172`).
+pub const WASMTIME_LTS_BASELINE: &str = "52.0.1";
 /// Hard ceiling for one ephemeral `.cwasm` cache entry (`100 MiB`).
 pub const MAX_CWASM_ENTRY_BYTES: u64 = 100 * 1024 * 1024;
 /// Hard ceiling for total `.cwasm` cache directory bytes (`1 GiB`).
