@@ -3528,7 +3528,10 @@ impl DaemonRuntime {
         let ttft_ms = first_token_ms.unwrap_or(0);
         // An interrupt left the `cancel` flag for this turn. Tell the user the turn
         // stopped; the verify/apply note below still reports whether edits landed.
-        if dir.join("cancel").is_file() {
+        let cancelled = dir.join("cancel").is_file();
+        // A stalled model also leaves the flag, but no user stopped that turn.
+        let interrupted = cancelled && !stalled.load(Ordering::Relaxed);
+        if cancelled {
             let note = "\nTurn interrupted.";
             assistant.push_str(note);
             if streamed_live {
@@ -3650,6 +3653,39 @@ impl DaemonRuntime {
                         emit_cuj1_text_delta(self, session_id, turn_id, &note);
                     }
                     write_flag(&dir.join("bucket"), "blocked")?;
+                    return Ok(Cuj1TurnOutput {
+                        assistant_text: assistant,
+                        streamed_live,
+                        ttft_ms,
+                        resolved_model: resolved_model.clone(),
+                        steers_ingested: steers_ingested.clone(),
+                    });
+                }
+                // The user stopped the agent between two edits, and no Quick Check
+                // ran. Keep the user's files as they are, and save the patch, so the
+                // work is not lost. An interrupt during the Quick Check comes later
+                // and only skips the check.
+                if interrupted {
+                    let patch = crate::restore::save_unapplied_patch(
+                        &self.config.state_dir,
+                        session_id,
+                        SystemClock.now_ns(),
+                        &diff,
+                    )?;
+                    let note = interrupted_patch_note(&workspace, &patch);
+                    assistant.push_str(&note);
+                    if streamed_live {
+                        emit_cuj1_text_delta(self, session_id, turn_id, &note);
+                    }
+                    // The patch text has no content for a binary file, so the
+                    // worktree then holds the only copy.
+                    let marker = b"\nBinary files ";
+                    let has_binary = diff.windows(marker.len()).any(|part| part == marker);
+                    if primary_turn && !has_binary {
+                        remove_turn_worktree(self, &run_root, turn_lease);
+                    }
+                    let _ = self.cuj1_record_spend(session_id, assistant.len() as u64);
+                    write_flag(&dir.join("bucket"), "ready")?;
                     return Ok(Cuj1TurnOutput {
                         assistant_text: assistant,
                         streamed_live,
@@ -4679,6 +4715,16 @@ fn apply_failed_note(reason: &str, patch_path: Option<&Path>, add_targets: &[Str
     format!(
         "\nRestore Point saved. Apply failed: {reason}\nThe patch is at {path}.\nStage your current work with `{stage}`, then run: git apply --3way {quoted_patch}\nA conflict writes markers and keeps your text.",
         path = patch.display()
+    )
+}
+
+/// Builds the note for an interrupted turn whose edits stay out of the workspace.
+fn interrupted_patch_note(workspace: &Path, patch: &Path) -> String {
+    format!(
+        "\nThe edits of this turn are not applied. The patch is at {path}.\nTo apply it, run: git -C {root} apply {quoted}",
+        path = patch.display(),
+        root = shell_quote(&workspace.to_string_lossy()),
+        quoted = shell_quote(&patch.to_string_lossy()),
     )
 }
 
